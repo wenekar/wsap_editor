@@ -1765,6 +1765,282 @@ static void test_delete_overlaps_and_read_only(void)
     wsap_cursors_free(&cs);
 }
 
+static void test_batched_edits(void)
+{
+    struct wsap_cursors cs;
+    assert(wsap_cursors_init(&cs));
+    struct editor_document *doc;
+    uint64_t rev;
+
+    /* Multi-cursor newline: exact text, carets, one revision, one undo step. */
+    doc = doc_with("  a\n  b\n");
+    wsap_cursors_set(&cs, 3, 3);
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){7, 7, 0, false}, doc));
+    assert(cs.count == 2);
+    rev = editor_document_revision(doc);
+    assert(wsap_edit_newline(&cs, doc, NULL, WSAP_NEWLINE_HERE));
+    assert(editor_document_revision(doc) == rev + 1);
+    assert_doc_eq(doc, "  a\n  \n  b\n  \n");
+    assert(cs.count == 2);
+    assert(cs.items[0].anchor == 6 && cs.items[0].head == 6);
+    assert(cs.items[1].anchor == 13 && cs.items[1].head == 13);
+    assert(editor_document_undo(doc, NULL));
+    assert_doc_eq(doc, "  a\n  b\n");
+    assert(editor_document_redo(doc, NULL));
+    assert_doc_eq(doc, "  a\n  \n  b\n  \n");
+    editor_document_destroy(doc);
+
+    /* Multi-cursor soft tab. */
+    doc = doc_with("a\nb\n");
+    wsap_cursors_set(&cs, 0, 0);
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){2, 2, 0, false}, doc));
+    rev = editor_document_revision(doc);
+    assert(wsap_edit_tab(&cs, doc, 4, true));
+    assert(editor_document_revision(doc) == rev + 1);
+    assert_doc_eq(doc, "    a\n    b\n");
+    assert(cs.count == 2);
+    assert(cs.items[0].anchor == 4 && cs.items[0].head == 4);
+    assert(cs.items[1].anchor == 10 && cs.items[1].head == 10);
+    assert(editor_document_undo(doc, NULL));
+    assert_doc_eq(doc, "a\nb\n");
+    assert(editor_document_redo(doc, NULL));
+    assert_doc_eq(doc, "    a\n    b\n");
+    editor_document_destroy(doc);
+
+    /* Multi-cursor transpose. */
+    doc = doc_with("abcd\nefgh\n");
+    wsap_cursors_set(&cs, 2, 2);
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){7, 7, 0, false}, doc));
+    rev = editor_document_revision(doc);
+    assert(wsap_edit_transpose(&cs, doc));
+    assert(editor_document_revision(doc) == rev + 1);
+    assert_doc_eq(doc, "acbd\negfh\n");
+    assert(cs.items[0].anchor == 3 && cs.items[0].head == 3);
+    assert(cs.items[1].anchor == 8 && cs.items[1].head == 8);
+    assert(editor_document_undo(doc, NULL));
+    assert_doc_eq(doc, "abcd\nefgh\n");
+    assert(editor_document_redo(doc, NULL));
+    assert_doc_eq(doc, "acbd\negfh\n");
+    editor_document_destroy(doc);
+
+    /* Multi-cursor block comment wrap, exact forward selections. */
+    doc = doc_with("alpha\nbeta\n");
+    wsap_cursors_set(&cs, 5, 0);
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){6, 10, 0, false}, doc));
+    rev = editor_document_revision(doc);
+    assert(wsap_edit_toggle_block_comment(&cs, doc, "/*", "*/"));
+    assert(editor_document_revision(doc) == rev + 1);
+    assert_doc_eq(doc, "/* alpha */\n/* beta */\n");
+    assert(cs.count == 2);
+    assert(cs.items[0].anchor == 0 && cs.items[0].head == 11);
+    assert(cs.items[1].anchor == 12 && cs.items[1].head == 22);
+    assert(editor_document_undo(doc, NULL));
+    assert_doc_eq(doc, "alpha\nbeta\n");
+    assert(editor_document_redo(doc, NULL));
+    assert_doc_eq(doc, "/* alpha */\n/* beta */\n");
+    editor_document_destroy(doc);
+
+    /* Read-only documents leave every cursor field and revision untouched. */
+    for (int op = 0; op < 4; ++op) {
+        doc = doc_with("abc\ndef\n");
+        editor_document_set_read_only(doc, true);
+        wsap_cursors_set(&cs, 7, 1);
+        cs.items[0].preferred_col = 9;
+        cs.items[0].has_preferred_col = true;
+        cs.items[1] = (struct wsap_cursor){4, 4, 8, true};
+        cs.count = 2;
+        cs.primary = 1;
+        rev = editor_document_revision(doc);
+        bool ok = op == 0 ? wsap_edit_newline(&cs, doc, NULL, WSAP_NEWLINE_HERE)
+                : op == 1 ? wsap_edit_tab(&cs, doc, 4, true)
+                : op == 2 ? wsap_edit_transpose(&cs, doc)
+                          : wsap_edit_toggle_block_comment(&cs, doc, "/*", "*/");
+        assert(!ok);
+        assert(editor_document_revision(doc) == rev);
+        assert_doc_eq(doc, "abc\ndef\n");
+        assert(cs.count == 2 && cs.primary == 1);
+        assert(cs.items[0].anchor == 7 && cs.items[0].head == 1);
+        assert(cs.items[0].preferred_col == 9 && cs.items[0].has_preferred_col);
+        assert(cs.items[1].anchor == 4 && cs.items[1].head == 4);
+        assert(cs.items[1].preferred_col == 8 && cs.items[1].has_preferred_col);
+        editor_document_destroy(doc);
+    }
+
+    /* More than eight cursors use the heap batch path for every operation. */
+    enum { MANY = 12 };
+    char original[6 * MANY + 1];
+    char expected[12 * MANY + 1];
+    for (int op = 0; op < 4; ++op) {
+        const char *in_line = op == 0 || op == 1 ? "abc\n" : op == 2 ? "abcd\n" : "alpha\n";
+        const char *out_line = op == 0 ? "\nabc\n"
+                              : op == 1 ? "    abc\n"
+                              : op == 2 ? "acbd\n"
+                                        : "/* alpha */\n";
+        size_t in_unit = strlen(in_line), out_unit = strlen(out_line);
+        for (size_t i = 0; i < MANY; ++i) {
+            memcpy(original + i * in_unit, in_line, in_unit);
+            memcpy(expected + i * out_unit, out_line, out_unit);
+        }
+        original[in_unit * MANY] = '\0';
+        expected[out_unit * MANY] = '\0';
+        doc = doc_with(original);
+        size_t offset = op == 2 ? 2u : 0u;
+        wsap_cursors_set(&cs, offset, offset);
+        for (size_t i = 1; i < MANY; ++i) {
+            uint64_t at = in_unit * i + offset;
+            assert(wsap_cursors_add(&cs, (struct wsap_cursor){at, at, 0, false}, doc));
+        }
+        if (op == 3) {
+            for (size_t i = 0; i < MANY; ++i) {
+                struct wsap_cursor cur = {in_unit * i + 5, in_unit * i, 0, false};
+                if (i == 0) wsap_cursors_set(&cs, cur.anchor, cur.head);
+                else assert(wsap_cursors_add(&cs, cur, doc));
+            }
+        }
+        assert(cs.count == MANY);
+        rev = editor_document_revision(doc);
+        bool ok = op == 0 ? wsap_edit_newline(&cs, doc, NULL, WSAP_NEWLINE_HERE)
+                  : op == 1 ? wsap_edit_tab(&cs, doc, 4, true)
+                  : op == 2 ? wsap_edit_transpose(&cs, doc)
+                            : wsap_edit_toggle_block_comment(&cs, doc, "/*", "*/");
+        assert(ok);
+        assert(editor_document_revision(doc) == rev + 1);
+        assert_doc_eq(doc, expected);
+        assert(cs.count == MANY);
+        for (size_t i = 0; i < MANY; ++i) {
+            uint64_t anchor = op == 0 ? 5 * i + 1
+                            : op == 1 ? 8 * i + 4
+                            : op == 2 ? 5 * i + 3
+                                      : 12 * i;
+            uint64_t head = op == 3 ? anchor + 11 : anchor;
+            assert(cs.items[i].anchor == anchor && cs.items[i].head == head);
+        }
+        assert(editor_document_undo(doc, NULL));
+        assert_doc_eq(doc, original);
+        assert(editor_document_redo(doc, NULL));
+        assert_doc_eq(doc, expected);
+        editor_document_destroy(doc);
+    }
+    wsap_cursors_free(&cs);
+}
+
+static struct editor_document *many_line_doc(void)
+{
+    char text[50 * 5 + 1];
+    for (int i = 0; i < 50; ++i) memcpy(text + i * 5, "line\n", 5);
+    text[250] = '\0';
+    return doc_with(text);
+}
+
+static void test_batch_preserves_folds_and_marks(void)
+{
+    struct wsap_cursors cs;
+    assert(wsap_cursors_init(&cs));
+    struct editor_document *doc;
+    struct editor_folds *folds = editor_folds_create();
+    assert(folds);
+    cs.folds = folds;
+    uint64_t mark_offsets[4];
+    struct editor_marks marks = {.offsets = mark_offsets, .count = 4, .stay = 0};
+    static const uint64_t initial_marks[4] = {50, 75, 100, 175};
+
+    /* Fast newline batch: two carets on line 0 and one on line 40. */
+    doc = many_line_doc();
+    editor_document_track(doc, &marks);
+    editor_folds_track(folds, doc);
+    assert(editor_folds_add(folds, 10, 20, NULL));
+    memcpy(mark_offsets, initial_marks, sizeof(mark_offsets));
+    wsap_cursors_set(&cs, 0, 0);
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){1, 1, 0, false}, doc));
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){200, 200, 0, false}, doc));
+    assert(wsap_edit_newline(&cs, doc, NULL, WSAP_NEWLINE_HERE));
+    assert(editor_folds_count(folds) == 1);
+    struct editor_fold_range range;
+    assert(editor_folds_get(folds, 0, &range));
+    assert(range.start_line == 12 && range.end_line == 22);
+    for (size_t i = 0; i < 4; ++i) assert(mark_offsets[i] == initial_marks[i] + 2);
+    editor_document_track(NULL, &marks);
+    editor_document_destroy(doc);
+
+    /* Fallback newline batch: touching selection and caret on line 0. */
+    doc = many_line_doc();
+    editor_document_track(doc, &marks);
+    editor_folds_track(folds, doc);
+    editor_folds_clear(folds);
+    assert(editor_folds_add(folds, 10, 20, NULL));
+    memcpy(mark_offsets, initial_marks, sizeof(mark_offsets));
+    wsap_cursors_set(&cs, 0, 2);
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){2, 2, 0, false}, doc));
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){200, 200, 0, false}, doc));
+    assert(wsap_edit_newline(&cs, doc, NULL, WSAP_NEWLINE_HERE));
+    assert(editor_folds_count(folds) == 1);
+    assert(editor_folds_get(folds, 0, &range));
+    assert(range.start_line == 12 && range.end_line == 22);
+    for (size_t i = 0; i < 4; ++i) assert(mark_offsets[i] == initial_marks[i]);
+    editor_document_track(NULL, &marks);
+    editor_document_destroy(doc);
+
+    /* Fast block comment batch on distinct lines. */
+    doc = many_line_doc();
+    editor_document_track(doc, &marks);
+    editor_folds_track(folds, doc);
+    editor_folds_clear(folds);
+    assert(editor_folds_add(folds, 10, 20, NULL));
+    memcpy(mark_offsets, initial_marks, sizeof(mark_offsets));
+    wsap_cursors_set(&cs, 0, 4);
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){200, 204, 0, false}, doc));
+    assert(wsap_edit_toggle_block_comment(&cs, doc, "/*", "*/"));
+    assert(editor_folds_count(folds) == 1);
+    assert(editor_folds_get(folds, 0, &range));
+    assert(range.start_line == 10 && range.end_line == 20);
+    for (size_t i = 0; i < 4; ++i) assert(mark_offsets[i] == initial_marks[i] + 6);
+    editor_document_track(NULL, &marks);
+    editor_document_destroy(doc);
+
+    /* Fallback block comment batch with touching selections on line 0. */
+    doc = many_line_doc();
+    editor_document_track(doc, &marks);
+    editor_folds_track(folds, doc);
+    editor_folds_clear(folds);
+    assert(editor_folds_add(folds, 10, 20, NULL));
+    memcpy(mark_offsets, initial_marks, sizeof(mark_offsets));
+    wsap_cursors_set(&cs, 0, 2);
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){2, 4, 0, false}, doc));
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){200, 204, 0, false}, doc));
+    assert(wsap_edit_toggle_block_comment(&cs, doc, "/*", "*/"));
+    char expected[400];
+    size_t used = 0;
+    static const char first_line[] = "/* li *//* ne */\n";
+    memcpy(expected + used, first_line, sizeof(first_line) - 1);
+    used += sizeof(first_line) - 1;
+    for (int i = 1; i < 50; ++i) {
+        const char *line_text = i == 40 ? "/* line */\n" : "line\n";
+        size_t line_len = strlen(line_text);
+        memcpy(expected + used, line_text, line_len);
+        used += line_len;
+    }
+    expected[used] = '\0';
+    assert_doc_eq(doc, expected);
+    assert(editor_folds_count(folds) == 1);
+    assert(editor_folds_get(folds, 0, &range));
+    assert(range.start_line == 10 && range.end_line == 20);
+    for (size_t i = 0; i < 4; ++i) assert(mark_offsets[i] == initial_marks[i] + 12);
+    editor_document_track(NULL, &marks);
+    editor_document_destroy(doc);
+
+    /* A selection touching a caret at its end matches the sequential path. */
+    doc = doc_with("f{a\nb}");
+    wsap_cursors_set(&cs, 2, 5);
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){5, 5, 0, false}, doc));
+    struct editor_language language = {.indent = "    "};
+    assert(wsap_edit_newline(&cs, doc, &language, WSAP_NEWLINE_HERE));
+    assert_doc_eq(doc, "f{\n    \n}");
+    editor_document_destroy(doc);
+
+    wsap_cursors_free(&cs);
+    editor_folds_destroy(folds);
+}
+
 int main(void)
 {
     test_line_gaps();
@@ -1782,6 +2058,8 @@ int main(void)
     test_delete_word_overlaps();
     test_delete_overlaps_and_read_only();
     test_line_transforms();
+    test_batched_edits();
+    test_batch_preserves_folds_and_marks();
     test_ide_stores_and_wrap();
     test_move_lines();
     test_undo_steps();
