@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "editor/text.h"
+#include "editor/largefile.h"
 
 static void expect_text(const struct editor_text *text, const char *expected)
 {
@@ -478,8 +479,60 @@ static void test_random_edits(void)
     editor_text_destroy(text);
 }
 
+static void test_snapshot(void)
+{
+    const size_t n = 13 * 4096;
+    char *bytes = malloc(n + 3);
+    assert(bytes);
+    memcpy(bytes, "\xef\xbb\xbf", 3);
+    char *source = bytes + 3;
+    memset(source, 'x', n);
+    memset(source, '\n', 4088);
+    memcpy(source + 4095, "\r\n", 2);
+    memcpy(source + 5 * 4096 - 1, "\xe2\x82\xac", 3);
+    source[8 * 4096] = '\t';
+    source[n - 1] = '\n';
+    struct editor_text *plain = editor_text_create(), *view = editor_text_create();
+    assert(plain && view && editor_text_set(plain, source, n));
+    struct editor_largefile *file = editor_largefile_take(bytes, n + 3);
+    assert(file && editor_text_take_snapshot(view, file, 3));
+    assert(editor_text_is_snapshot(view) && !editor_text_is_snapshot(plain));
+    assert(!editor_text_insert(view, 0, "x", 1) && !editor_text_delete(view, 2, 3));
+    assert(editor_text_line_count(plain) == editor_text_line_count(view));
+    assert(editor_text_crlf_count(view) == 1);
+    for (uint32_t i = 0; i < editor_text_line_count(plain); ++i) {
+        struct editor_line a, b;
+        assert(editor_text_line(plain, i, &a) && editor_text_line(view, i, &b));
+        assert(a.start == b.start && a.end == b.end && a.length == b.length);
+    }
+    for (size_t i = 0; i <= n; i++) {
+        if (i % 113 && i % 4096 > 1 && i % 4096 != 4095) continue;
+        uint32_t ai, bi;
+        uint64_t ac, bc;
+        assert(editor_text_locate(plain, i, &ai, &ac) && editor_text_locate(view, i, &bi, &bc));
+        assert(ai == bi && ac == bc);
+    }
+    assert(!editor_text_locate(view, n + 1, NULL, NULL));
+    assert(!editor_text_line(view, editor_text_line_count(view), NULL));
+    assert(editor_text_printable_ascii(view, source + 4097, 4 * 4096 - 2));
+    assert(!editor_text_printable_ascii(view, source + 4097, 4 * 4096 - 1));
+    assert(!editor_text_printable_ascii(view, source + 6 * 4096, 5 * 4096));
+    assert(editor_text_printable_ascii(view, source + 8 * 4096 + 1, 5 * 4096 - 2));
+    assert(!editor_text_printable_ascii(view, source + 8 * 4096 + 1, 5 * 4096 - 1));
+    size_t length;
+    uint64_t start;
+    assert(editor_text_chunk(view, n - 1, &start, &length) == source && !start && length == n);
+    char *copy = editor_text_dup(view, NULL);
+    assert(copy && !memcmp(source, copy, n));
+    assert(editor_text_take(view, copy, n) && !editor_text_is_snapshot(view));
+    assert(editor_text_delete(view, 2, 3));
+    editor_text_destroy(view);
+    editor_text_destroy(plain);
+}
+
 int main(void)
 {
+    test_snapshot();
     test_insert_and_delete();
     test_line_index();
     test_crlf();

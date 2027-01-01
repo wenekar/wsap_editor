@@ -8,6 +8,7 @@
 
 #include "editor/encoding.h"
 #include "editor/file.h"
+#include "editor/largefile.h"
 #include "editor/multicursor.h"
 #include "editor/undo.h"
 
@@ -70,6 +71,7 @@ static void journal_close(struct editor_document *document, bool remove)
 /* Starts a journal for the current base and text. */
 static bool journal_start(struct editor_document *document, const char *path)
 {
+    if (editor_document_large_file(document)) return false;
     if (document->base_hash_pending) {
         size_t length;
         const char *original = editor_text_original(document->text, &length);
@@ -114,6 +116,10 @@ static bool journal_start(struct editor_document *document, const char *path)
 static void journal_restart(struct editor_document *document)
 {
     if (!document->journal_path) return;
+    if (editor_document_large_file(document)) {
+        editor_document_journal_commit(document);
+        return;
+    }
     char *path = strdup(document->journal_path);
     if (path) {
         journal_start(document, path);
@@ -196,28 +202,48 @@ static bool open_document(struct editor_document *document, const char *path, bo
     }
     size_t length = 0;
     struct editor_file_state base = {0};
-    char *bytes = editor_file_read_state(path, &length, &base);
-    if (!bytes && (!allow_missing || errno != ENOENT))
+    char *bytes = editor_file_read_limited(path, EDITOR_LARGEFILE_THRESHOLD, &length, &base);
+    struct editor_largefile *file = NULL;
+    if (!bytes && errno == EFBIG) {
+        file = editor_largefile_open_state(path, &base);
+        if (!file) return false;
+        length = (size_t)editor_largefile_size(file);
+    } else if (!bytes && (!allow_missing || errno != ENOENT)) {
         return false;
+    }
+    const char *raw = file ? editor_largefile_bytes(file) : bytes;
     struct editor_encoding_info encoding =
-        editor_encoding_detect(bytes ? bytes : "", bytes ? length : 0);
+        file ? editor_largefile_encoding(file) : editor_encoding_detect(raw, length);
     bool plain = encoding.encoding == EDITOR_ENCODING_UTF8 && !encoding.bom;
-    bool ignored = ignores_mark(bytes, length, encoding);
-    uint64_t hash = plain ? 0 : editor_file_hash(bytes, length);
-    size_t text_length = length;
+    bool ignored = ignores_mark(raw, length, encoding);
+    uint64_t hash = plain ? 0 : editor_file_hash(raw, length);
+    size_t text_length = length, skip = 0;
     bool lossy = false;
     if (encoding.encoding != EDITOR_ENCODING_UTF8) {
-        char *decoded = editor_encoding_decode(bytes, length, encoding, &text_length, &lossy);
+        char *decoded = editor_encoding_decode(raw, length, encoding, &text_length, &lossy);
         free(bytes);
+        editor_largefile_close(file);
         if (!decoded) return false;
         bytes = decoded;
+        file = NULL;
+        if (length > EDITOR_LARGEFILE_THRESHOLD) {
+            file = editor_largefile_take(bytes, text_length);
+            if (!file) {
+                free(bytes);
+                return false;
+            }
+            bytes = NULL;
+        }
     } else if (encoding.bom) {
         text_length -= 3;
-        memmove(bytes, bytes + 3, text_length + 1);
+        if (file) skip = 3;
+        else memmove(bytes, bytes + 3, text_length + 1);
     }
     char *new_path = strdup(path);
-    if (!new_path || !editor_text_take(document->text, bytes, text_length)) {
+    if (!new_path || !(file ? editor_text_take_snapshot(document->text, file, skip)
+                            : editor_text_take(document->text, bytes, text_length))) {
         free(new_path);
+        editor_largefile_close(file);
         free(bytes);
         return false;
     }
@@ -235,6 +261,26 @@ static bool open_document(struct editor_document *document, const char *path, bo
     document->utf8_prefix = document->utf8_suffix = text_length;
     editor_undo_clear(document->undo);
     journal_restart(document);
+    return true;
+}
+
+bool editor_document_large_file(const struct editor_document *document)
+{
+    return document && editor_text_is_snapshot(document->text);
+}
+
+bool editor_document_enable_editing(struct editor_document *document)
+{
+    if (!document || document->read_only) return false;
+    if (!editor_document_large_file(document)) return true;
+    size_t length;
+    char *copy = editor_text_dup(document->text, &length);
+    if (!copy) return false;
+    if (!editor_text_take(document->text, copy, length)) {
+        free(copy);
+        return false;
+    }
+    document->revision++;
     return true;
 }
 
@@ -409,7 +455,7 @@ static bool same_encoding(struct editor_encoding_info a, struct editor_encoding_
 void editor_document_set_encoding(struct editor_document *document,
                                  struct editor_encoding_info encoding)
 {
-    if (!document)
+    if (!document || editor_document_read_only(document))
         return;
     if ((unsigned)encoding.encoding > EDITOR_ENCODING_WINDOWS_1252)
         return;
@@ -443,13 +489,13 @@ void editor_document_set_read_only(struct editor_document *document, bool read_o
 
 bool editor_document_read_only(const struct editor_document *document)
 {
-    return document && document->read_only;
+    return document && (document->read_only || editor_document_large_file(document));
 }
 
 static bool replace_one(struct editor_document *document, enum editor_edit_kind kind,
                         uint64_t offset, uint64_t remove, const char *insert, size_t insert_length)
 {
-    if (!document || document->read_only)
+    if (!document || editor_document_read_only(document))
         return false;
     uint64_t total = editor_text_length(document->text);
     if (offset > total || remove > total - offset)
@@ -479,7 +525,7 @@ bool editor_document_insert(struct editor_document *document, uint64_t offset,
 bool editor_document_replace_many(struct editor_document *document,
                                  const struct editor_replacement *items, size_t count)
 {
-    if (!document || document->read_only) return false;
+    if (!document || editor_document_read_only(document)) return false;
     uint64_t total = editor_text_length(document->text);
     if (!editor_undo_replace_many(document->undo, document->text, items, count)) return false;
     /* Replay the same descending offsets for snippets and journal recovery. */
@@ -534,7 +580,7 @@ void editor_document_join_undo(struct editor_document *document, size_t mark)
 bool editor_document_undo(struct editor_document *document,
                           struct editor_edit_range *range)
 {
-    if (!document || document->read_only)
+    if (!document || editor_document_read_only(document))
         return false;
     uint64_t old_length = editor_text_length(document->text);
     struct editor_edit_range changed;
@@ -552,7 +598,7 @@ bool editor_document_undo(struct editor_document *document,
 bool editor_document_redo(struct editor_document *document,
                           struct editor_edit_range *range)
 {
-    if (!document || document->read_only)
+    if (!document || editor_document_read_only(document))
         return false;
     uint64_t old_length = editor_text_length(document->text);
     struct editor_edit_range changed;
@@ -624,6 +670,10 @@ static bool save_document(struct editor_document *document,
 {
     if (!document || !document->path)
         return false;
+    if (editor_document_large_file(document)) {
+        errno = EACCES;
+        return false;
+    }
     if (document->lossy) {
         errno = EILSEQ;
         return false;

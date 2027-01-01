@@ -75,13 +75,11 @@ static void test_large_file_mode(const char *directory)
     assert(editor_largefile_locate(file, size - 1, &line));
     assert(line.start == size - 1);
     assert(line.length == 1);
-#ifdef _WIN32
-    /* An external writer must be able to truncate the original file. */
+    /* Truncation must succeed and leave the open snapshot readable. */
     assert(truncate(path, 1) == 0);
     struct stat current;
     assert(stat(path, &current) == 0 && current.st_size == 1);
     assert(editor_largefile_bytes(file)[size - 1] == 'a');
-#endif
     editor_largefile_close(file);
     assert(unlink(path) == 0);
 }
@@ -220,6 +218,21 @@ static void test_empty_file(const char *directory)
     editor_largefile_close(file);
 }
 
+static void test_split_codepoint(const char *directory)
+{
+    char path[PATH_MAX];
+    test_path_join(path, sizeof(path), directory, "utf8.txt");
+    test_write_string(path, "0123\xe2\x82\xac");
+    struct editor_largefile *file = editor_largefile_open(path);
+    assert(file && !editor_largefile_binary(file, 5));
+    assert(!editor_largefile_binary(file, 6));
+    editor_largefile_close(file);
+    test_write_string(path, "0123\xe2");
+    file = editor_largefile_open(path);
+    assert(file && editor_largefile_binary(file, 5));
+    editor_largefile_close(file);
+}
+
 int main(void)
 {
     char *directory = make_directory();
@@ -231,6 +244,7 @@ int main(void)
     test_slice_long_line(directory);
     test_crlf_lines(directory);
     test_empty_file(directory);
+    test_split_codepoint(directory);
     test_open_errors(directory);
     test_temp_dir_remove(directory);
     printf("editor largefile tests passed\n");

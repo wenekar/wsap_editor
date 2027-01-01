@@ -5,8 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* A piece tree with a byte and line index. */
+/* An editable piece tree or an immutable snapshot with per-block line counts. */
 struct editor_text;
+struct editor_largefile;
 
 /* One replacement in byte coordinates. The old and new ranges both start at
  * start. removed_tail counts the removed bytes after the last removed LF, or
@@ -47,9 +48,21 @@ bool editor_text_set(struct editor_text *text, const char *bytes, size_t length)
  * at bytes and releases it with free(). On failure the caller retains it. */
 bool editor_text_take(struct editor_text *text, char *bytes, size_t length);
 
+/* On success takes the snapshot, skips the UTF-8 mark if present, and exposes
+ * the remaining bytes as read-only text. On failure the caller owns file. */
+bool editor_text_take_snapshot(struct editor_text *text, struct editor_largefile *file,
+                               size_t prefix);
+
+/* Returns true when the text uses an immutable large-file snapshot. */
+bool editor_text_is_snapshot(const struct editor_text *text);
+
+/* Tests whether a byte run contains only printable ASCII. Reuses the block
+ * summaries when bytes belongs to a large-file snapshot. */
+bool editor_text_printable_ascii(const struct editor_text *text, const char *bytes, size_t length);
+
 /* Borrows the immutable bytes from the last set or rebase. Edits leave them
  * valid until the next set, rebase, or destruction. The pointer can be NULL
- * for an empty buffer. The byte count is optional. */
+ * for an empty buffer. Snapshots have no piece buffer. The byte count is optional. */
 const char *editor_text_original(const struct editor_text *text, size_t *length);
 
 /* Takes ownership of a successful editor_text_dup() of the current text.

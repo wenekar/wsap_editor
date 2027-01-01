@@ -1,4 +1,6 @@
 #include "editor/text.h"
+#include "editor/largefile.h"
+#include "editor/utf8.h"
 
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -48,7 +50,25 @@ struct editor_node {
     uint16_t ends[];
 };
 
+/* Each block stores one cumulative LF count, even for a file of blank lines. */
+#define SNAPSHOT_BLOCK_SIZE 4096
+#define SNAPSHOT_WINDOW_SIZE (2u * 1024u * 1024u)
+
+struct snapshot_block {
+    uint64_t breaks;
+    size_t printable_from;
+};
+
+struct editor_snapshot {
+    struct editor_largefile *file;
+    const char *bytes;
+    size_t length, blocks;
+    uint64_t crlf;
+    struct snapshot_block block[];
+};
+
 struct editor_text {
+    struct editor_snapshot *snapshot;
     struct editor_node *root;
     /* These runs still occupy consecutive bytes of the original file even
      * when edits have split the middle into many pieces. */
@@ -499,14 +519,140 @@ struct editor_text *editor_text_create(void)
     return text;
 }
 
-void editor_text_destroy(struct editor_text *text)
+static void release_text(struct editor_text *text)
 {
-    if (!text)
-        return;
+    if (text->snapshot) {
+        editor_largefile_close(text->snapshot->file);
+        free(text->snapshot);
+    }
     node_free(text->root, NULL);
     free(text->original.bytes);
     free(text->added.bytes);
+}
+
+void editor_text_destroy(struct editor_text *text)
+{
+    if (text) release_text(text);
     free(text);
+}
+
+bool editor_text_is_snapshot(const struct editor_text *text)
+{
+    return text && text->snapshot;
+}
+
+bool editor_text_printable_ascii(const struct editor_text *text, const char *bytes, size_t length)
+{
+    const struct editor_snapshot *snap = text ? text->snapshot : NULL;
+    if (snap && length > 2 * SNAPSHOT_BLOCK_SIZE) {
+        size_t begin = (uintptr_t)bytes - (uintptr_t)snap->bytes;
+        if (begin <= snap->length && length <= snap->length - begin) {
+            size_t end = begin + length;
+            size_t first = (begin + SNAPSHOT_BLOCK_SIZE - 1) / SNAPSHOT_BLOCK_SIZE;
+            size_t last = end / SNAPSHOT_BLOCK_SIZE;
+            size_t prefix = first * SNAPSHOT_BLOCK_SIZE - begin;
+            size_t tail = end - last * SNAPSHOT_BLOCK_SIZE;
+            return snap->block[last].printable_from <= first * SNAPSHOT_BLOCK_SIZE &&
+                   editor_printable_ascii_prefix(bytes, prefix) == prefix &&
+                   editor_printable_ascii_prefix(bytes + length - tail, tail) == tail;
+        }
+    }
+    return editor_printable_ascii_prefix(bytes, length) == length;
+}
+
+static size_t block_end(const struct editor_snapshot *snap, size_t i)
+{
+    return i + 1 == snap->blocks ? snap->length : (i + 1) * SNAPSHOT_BLOCK_SIZE;
+}
+
+bool editor_text_take_snapshot(struct editor_text *text, struct editor_largefile *file,
+                               size_t prefix)
+{
+    if (!text || !file || prefix > editor_largefile_size(file)) return false;
+    size_t length = (size_t)editor_largefile_size(file) - prefix;
+    size_t blocks = length / SNAPSHOT_BLOCK_SIZE + (length % SNAPSHOT_BLOCK_SIZE != 0);
+    struct editor_snapshot *snap = calloc(1, sizeof(*snap) + (blocks + 1) * sizeof(*snap->block));
+    if (!snap) return false;
+    snap->file = file;
+    snap->bytes = editor_largefile_bytes(file) + prefix;
+    snap->length = length;
+    snap->blocks = blocks;
+    size_t released = 0;
+    uint64_t count = 0;
+    for (size_t i = 0; i < blocks; ++i) {
+        const char *p = snap->bytes + i * SNAPSHOT_BLOCK_SIZE;
+        size_t end = block_end(snap, i);
+        const char *stop = snap->bytes + end;
+        while ((p = memchr(p, '\n', (size_t)(stop - p)))) {
+            count++;
+            snap->crlf += p > snap->bytes && p[-1] == '\r';
+            p++;
+        }
+        size_t begin = i * SNAPSHOT_BLOCK_SIZE;
+        bool simple = count == snap->block[i].breaks &&
+                      editor_printable_ascii_prefix(snap->bytes + begin, end - begin) == end - begin;
+        snap->block[i + 1] = (struct snapshot_block){
+            .breaks = count,
+            .printable_from = simple ? snap->block[i].printable_from : end,
+        };
+        if (end - released >= SNAPSHOT_WINDOW_SIZE) {
+            editor_largefile_release_pages(file, released, SNAPSHOT_WINDOW_SIZE);
+            released += SNAPSHOT_WINDOW_SIZE;
+        }
+    }
+    editor_largefile_release_pages(file, released, length + prefix - released);
+    release_text(text);
+    *text = (struct editor_text){
+        .snapshot = snap, .id = text->id, .revision = text->revision + 1,
+    };
+    return true;
+}
+
+/* Skip entire blocks even if a single line spans most of the file. */
+static size_t snapshot_line_start(const struct editor_snapshot *snap, uint64_t line)
+{
+    if (!line) return 0;
+    size_t lo = 0, hi = snap->blocks;
+    while (lo + 1 < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (snap->block[mid].breaks < line) lo = mid;
+        else hi = mid;
+    }
+    const char *p = snap->bytes + lo * SNAPSHOT_BLOCK_SIZE;
+    const char *end = snap->bytes + block_end(snap, lo);
+    for (uint64_t n = snap->block[lo].breaks; n < line; ++n)
+        p = (const char *)memchr(p, '\n', (size_t)(end - p)) + 1;
+    return (size_t)(p - snap->bytes);
+}
+
+static bool snapshot_line(const struct editor_snapshot *snap, uint32_t index,
+                          struct editor_line *line)
+{
+    uint64_t breaks = snap->block[snap->blocks].breaks;
+    if (index > breaks) return false;
+    if (!line) return true;
+    line->start = snapshot_line_start(snap, index);
+    line->end = index == breaks ? snap->length : snapshot_line_start(snap, (uint64_t)index + 1);
+    line->length = line->end - line->start - (index < breaks);
+    if (index < breaks && line->length && snap->bytes[line->end - 2] == '\r') --line->length;
+    return true;
+}
+
+static bool snapshot_locate(const struct editor_snapshot *snap, uint64_t offset,
+                            uint32_t *line, uint64_t *column)
+{
+    if (offset > snap->length) return false;
+    size_t block = (size_t)offset / SNAPSHOT_BLOCK_SIZE;
+    uint64_t count = snap->block[block].breaks;
+    const char *p = snap->bytes + block * SNAPSHOT_BLOCK_SIZE;
+    const char *end = snap->bytes + offset;
+    while ((p = memchr(p, '\n', (size_t)(end - p)))) {
+        ++count;
+        ++p;
+    }
+    if (line) *line = count > UINT32_MAX ? UINT32_MAX : (uint32_t)count;
+    if (column) *column = offset - snapshot_line_start(snap, count);
+    return true;
 }
 
 bool editor_text_take(struct editor_text *text, char *bytes, size_t length)
@@ -524,9 +670,7 @@ bool editor_text_take(struct editor_text *text, char *bytes, size_t length)
         if (!next.root)
             return false;
     }
-    node_free(text->root, NULL);
-    free(text->original.bytes);
-    free(text->added.bytes);
+    release_text(text);
     *text = next;
     return true;
 }
@@ -569,6 +713,10 @@ static void rebase_node(struct editor_node *node, uint64_t offset, bool added)
 
 void editor_text_rebase(struct editor_text *text, char *copy)
 {
+    if (text->snapshot) {
+        free(copy);
+        return;
+    }
     /* The saved copy contains the same pieces in order. Their line counts,
      * subtree sizes, and the undo history are still valid. */
     uint64_t length = node_bytes(text->root);
@@ -582,6 +730,7 @@ void editor_text_rebase(struct editor_text *text, char *copy)
 
 uint64_t editor_text_length(const struct editor_text *text)
 {
+    if (text && text->snapshot) return text->snapshot->length;
     return text ? node_bytes(text->root) : 0;
 }
 
@@ -639,6 +788,11 @@ static void record_change(struct editor_text *text, uint64_t offset, uint64_t re
 static inline const char *span_at(const struct editor_text *text, uint64_t offset,
                                   size_t *before, size_t *length)
 {
+    if (text && text->snapshot && offset < text->snapshot->length) {
+        *before = (size_t)offset;
+        *length = text->snapshot->length - *before;
+        return text->snapshot->bytes + offset;
+    }
     if (text && offset < node_bytes(text->root)) {
         if (offset < text->prefix) {
             *before = (size_t)offset;
@@ -690,11 +844,13 @@ const char *editor_text_chunk(const struct editor_text *text, uint64_t offset,
 
 uint64_t editor_text_newline_count(const struct editor_text *text)
 {
+    if (text && text->snapshot) return text->snapshot->block[text->snapshot->blocks].breaks;
     return text ? node_newlines(text->root) : 0;
 }
 
 uint64_t editor_text_crlf_count(const struct editor_text *text)
 {
+    if (text && text->snapshot) return text->snapshot->crlf;
     return text ? node_crlf(text->root) : 0;
 }
 
@@ -852,7 +1008,7 @@ static void compact_added(struct editor_text *text)
 bool editor_text_replace(struct editor_text *text, uint64_t offset, uint64_t remove,
                          const char *bytes, size_t length)
 {
-    if (!text)
+    if (!text || text->snapshot)
         return false;
     uint64_t total = editor_text_length(text);
     if (offset > total || remove > total - offset)
@@ -895,7 +1051,9 @@ uint64_t editor_text_copy(const struct editor_text *text, uint64_t offset,
         return 0;
     if (length > total - offset)
         length = total - offset;
-    if (offset + length <= text->prefix)
+    if (text->snapshot)
+        memcpy(bytes, text->snapshot->bytes + offset, (size_t)length);
+    else if (offset + length <= text->prefix)
         memcpy(bytes, text->original.bytes + offset, (size_t)length);
     else if (total - offset <= text->suffix)
         memcpy(bytes, text->original.bytes + (text->original.length - (total - offset)),
@@ -942,6 +1100,7 @@ char *editor_text_dup(const struct editor_text *text, size_t *length)
 bool editor_text_line(const struct editor_text *text, uint32_t index,
                       struct editor_line *line)
 {
+    if (text && text->snapshot) return snapshot_line(text->snapshot, index, line);
     if (!text || index > node_newlines(text->root))
         return false;
     if (!line)
@@ -973,6 +1132,7 @@ bool editor_text_line(const struct editor_text *text, uint32_t index,
 bool editor_text_locate(const struct editor_text *text, uint64_t offset,
                         uint32_t *line, uint64_t *column)
 {
+    if (text && text->snapshot) return snapshot_locate(text->snapshot, offset, line, column);
     if (!text || offset > node_bytes(text->root))
         return false;
     const struct editor_node *node = text->root;

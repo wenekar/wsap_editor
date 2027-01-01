@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "editor/encoding.h"
+
 /* A file above this size opens in large-file mode. */
 #define EDITOR_LARGEFILE_THRESHOLD ((uint64_t)50 * 1024 * 1024)
 
@@ -14,12 +16,20 @@ struct editor_largefile_line {
     uint64_t length;
 };
 
-/* A read-only view of the file without a line index. POSIX maps the file.
- * Windows retains a snapshot so that other processes can truncate the file. */
+/* An immutable byte snapshot. External changes cannot invalidate borrowed data
+ * or prevent another process from truncating the source file. */
 struct editor_largefile;
+struct editor_file_state;
 
 /* Opens the file at path. Returns NULL with errno set on error. */
 struct editor_largefile *editor_largefile_open(const char *path);
+/* Opens a snapshot and reports the corresponding source identity in state. */
+struct editor_largefile *editor_largefile_open_state(const char *path, struct editor_file_state *state);
+/* Takes ownership of a malloc allocation on success. Returns NULL on failure. */
+struct editor_largefile *editor_largefile_take(char *bytes, size_t length);
+/* Allows the system to reclaim a scanned range of a file-backed snapshot.
+ * Borrowed pointers stay valid. Does nothing for heap snapshots. */
+void editor_largefile_release_pages(struct editor_largefile *file, size_t offset, size_t length);
 /* Releases the view and invalidates borrowed bytes. Accepts NULL. */
 void editor_largefile_close(struct editor_largefile *file);
 
@@ -35,7 +45,10 @@ bool editor_largefile_exceeds(const struct editor_largefile *file, uint64_t thre
  * Large-file mode turns off word wrap and the whole-file parse work. */
 bool editor_largefile_mode(const struct editor_largefile *file);
 
-/* Looks at the first `scan` bytes. True when the bytes hold a NUL, or when the
+/* Detects the encoding using bounded windows for ordinary UTF-8 input. */
+struct editor_encoding_info editor_largefile_encoding(struct editor_largefile *file);
+
+/* Samples `scan` bytes and completes the final UTF-8 character. True when the bytes hold a NUL, or when the
  * text is not UTF-8. `scan` of 0 reads the first 8192 bytes. */
 bool editor_largefile_binary(const struct editor_largefile *file, size_t scan);
 

@@ -28,6 +28,24 @@ static inline size_t editor_ascii_prefix(const char *bytes, size_t length)
     return i;
 }
 
+/* Returns the number of leading printable ASCII bytes, including spaces. */
+static inline size_t editor_printable_ascii_prefix(const char *utf8, size_t len)
+{
+    /* Subtraction marks controls, addition marks DEL, and the original
+     * high bits exclude non-ASCII. memcpy permits unaligned input. */
+    size_t i = 0;
+    while (len - i >= 8) {
+        uint64_t word;
+        memcpy(&word, utf8 + i, sizeof(word));
+        if ((word | (word - UINT64_C(0x2020202020202020)) |
+             (word + UINT64_C(0x0101010101010101))) & UINT64_C(0x8080808080808080))
+            break;
+        i += 8;
+    }
+    while (i < len && (unsigned char)utf8[i] - 0x20u <= 0x5eu) ++i;
+    return i;
+}
+
 /* Reads one UTF-8 sequence. Returns its byte count, or 0 when the sequence is
  * not valid. */
 static inline size_t editor_utf8_decode(const char *bytes, size_t length, uint32_t *code)

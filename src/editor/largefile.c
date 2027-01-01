@@ -6,94 +6,111 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _WIN32
-#include "editor/file.h"
-#else
-#include <sys/mman.h>
-#endif
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/fs.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#endif
 
 #include "editor/encoding.h"
+#include "editor/file.h"
 
 #define LARGEFILE_DEFAULT_SCAN 8192
 
 struct editor_largefile {
     void *mapping;
-    uint64_t size;
+    size_t size;
+    bool mapped;
 };
 
-struct editor_largefile *editor_largefile_open(const char *path)
+struct editor_largefile *editor_largefile_take(char *bytes, size_t length)
 {
-    if (!path)
-        return NULL;
-#ifdef _WIN32
-    /* An active file mapping prevents other writers from truncating the file.
-     * Keep one owned snapshot for the lifetime of the borrowed byte span. */
+    if (!bytes && length) return NULL;
     struct editor_largefile *file = malloc(sizeof(*file));
-    if (!file) return NULL;
-    size_t size;
-    struct editor_file_state state;
-    file->mapping = editor_file_read_state(path, &size, &state);
-    if (!file->mapping) {
-        free(file);
-        return NULL;
-    }
-    file->size = size;
-#else
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return NULL;
+    if (file) *file = (struct editor_largefile){ .mapping = bytes, .size = length };
+    return file;
+}
+
+#if defined(__linux__) && defined(O_TMPFILE) && defined(FICLONE)
+/* MAP_PRIVATE on the source can still raise SIGBUS after external truncation.
+ * A reflink shares the data extents but owns its size. O_EXCL prevents linking
+ * the unnamed snapshot into the directory. */
+static bool map_clone(struct editor_largefile *file, const char *path,
+                      struct editor_file_state *state)
+{
+    if (!editor_file_state_get(path, state) || state->size <= EDITOR_LARGEFILE_THRESHOLD ||
+        state->size >= SIZE_MAX) return false;
+    int src = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (src < 0) return false;
+    const char *slash = strrchr(path, '/');
+    char *dir = slash ? strndup(path, slash == path ? 1 : (size_t)(slash - path)) : strdup(".");
+    int dst = dir ? open(dir, O_TMPFILE | O_EXCL | O_RDWR | O_CLOEXEC, 0600) : -1;
+    free(dir);
     struct stat st;
-    if (fstat(fd, &st) < 0) {
-        int error = errno ? errno : EINVAL;
-        close(fd);
-        errno = error;
-        return NULL;
-    }
-    if (!S_ISREG(st.st_mode) || st.st_size < 0) {
-        close(fd);
+    bool cloned = dst >= 0 && fstat(src, &st) == 0 && S_ISREG(st.st_mode) &&
+                  (uint64_t)st.st_dev == state->device && (uint64_t)st.st_ino == state->inode &&
+                  ioctl(dst, FICLONE, src) == 0 && fstat(dst, &st) == 0 &&
+                  (uint64_t)st.st_size == state->size &&
+                  editor_file_check(state, path) == EDITOR_FILE_UNCHANGED;
+    close(src);
+    if (dst < 0) return false;
+    void *mapping = cloned ? mmap(NULL, state->size, PROT_READ, MAP_PRIVATE, dst, 0) : MAP_FAILED;
+    close(dst);
+    if (mapping == MAP_FAILED) return false;
+    *file = (struct editor_largefile){ .mapping = mapping, .size = state->size, .mapped = true };
+    return true;
+}
+#endif
+
+struct editor_largefile *editor_largefile_open_state(const char *path, struct editor_file_state *state)
+{
+    if (!path || !state) {
         errno = EINVAL;
         return NULL;
     }
     struct editor_largefile *file = calloc(1, sizeof(*file));
-    if (!file) {
-        close(fd);
+    if (!file) return NULL;
+#if defined(__linux__) && defined(O_TMPFILE) && defined(FICLONE)
+    if (map_clone(file, path, state)) return file;
+#endif
+    file->mapping = editor_file_read_state(path, &file->size, state);
+    if (!file->mapping) {
+        int error = errno;
+        free(file);
+        errno = error;
         return NULL;
     }
-    /* A zero-length file has no mapping. An empty mapping is an error. */
-    if (st.st_size > 0) {
-        if ((uint64_t)st.st_size > SIZE_MAX) {
-            free(file);
-            close(fd);
-            errno = EFBIG;
-            return NULL;
-        }
-        file->mapping = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-        if (file->mapping == MAP_FAILED) {
-            int error = errno;
-            free(file);
-            close(fd);
-            errno = error;
-            return NULL;
-        }
-    }
-    file->size = (uint64_t)st.st_size;
-    close(fd);
-#endif
     return file;
+}
+
+struct editor_largefile *editor_largefile_open(const char *path)
+{
+    struct editor_file_state state;
+    return editor_largefile_open_state(path, &state);
+}
+
+void editor_largefile_release_pages(struct editor_largefile *file, size_t offset, size_t length)
+{
+#ifdef __linux__
+    if (file && file->mapped && offset < file->size && length <= file->size - offset)
+        (void)madvise((char *)file->mapping + offset, length, MADV_DONTNEED);
+#else
+    (void)file;
+    (void)offset;
+    (void)length;
+#endif
 }
 
 void editor_largefile_close(struct editor_largefile *file)
 {
-    if (!file)
-        return;
-#ifdef _WIN32
-    free(file->mapping);
-#else
-    if (file->mapping)
-        munmap(file->mapping, (size_t)file->size);
+    if (!file) return;
+#ifdef __linux__
+    if (file->mapped) munmap(file->mapping, file->size);
+    else
 #endif
+        free(file->mapping);
     free(file);
 }
 
@@ -119,6 +136,31 @@ bool editor_largefile_mode(const struct editor_largefile *file)
     return editor_largefile_exceeds(file, EDITOR_LARGEFILE_THRESHOLD);
 }
 
+struct editor_encoding_info editor_largefile_encoding(struct editor_largefile *file)
+{
+    const char *bytes = editor_largefile_bytes(file);
+    size_t length = (size_t)editor_largefile_size(file);
+    size_t start = 0;
+    const size_t window = 2u * 1024u * 1024u;
+    for (size_t offset = 0; offset < length;) {
+        size_t count = length - offset < window ? length - offset : window;
+        size_t end = offset + count;
+        /* A UTF-8 character may cross a window boundary. */
+        while (end < length && end > start && ((unsigned char)bytes[end] & 0xc0) == 0x80)
+            --end;
+        if (end == start || memchr(bytes + start, 0, end - start) ||
+            !editor_encoding_utf8_valid(bytes + start, end - start))
+            return editor_encoding_detect(bytes, length);
+        start = end;
+        editor_largefile_release_pages(file, offset, count);
+        offset += count;
+    }
+    return (struct editor_encoding_info){
+        .encoding = EDITOR_ENCODING_UTF8,
+        .bom = length >= 3 && !memcmp(bytes, "\xEF\xBB\xBF", 3),
+    };
+}
+
 bool editor_largefile_binary(const struct editor_largefile *file, size_t scan)
 {
     if (!file)
@@ -128,6 +170,11 @@ bool editor_largefile_binary(const struct editor_largefile *file, size_t scan)
     if (scan > file->size)
         scan = (size_t)file->size;
     const char *bytes = editor_largefile_bytes(file);
+    size_t extra = 0;
+    while (scan < file->size && extra < 3 && ((unsigned char)bytes[scan] & 0xc0) == 0x80) {
+        ++scan;
+        ++extra;
+    }
     if (memchr(bytes, '\0', scan))
         return true;
     return !editor_encoding_utf8_valid(bytes, scan);

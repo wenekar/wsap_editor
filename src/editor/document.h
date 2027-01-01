@@ -23,8 +23,15 @@ void editor_document_destroy(struct editor_document *document);
 void editor_document_set_read_only(struct editor_document *document, bool read_only);
 bool editor_document_read_only(const struct editor_document *document);
 
+/* True for read-only files above EDITOR_LARGEFILE_THRESHOLD. */
+bool editor_document_large_file(const struct editor_document *document);
+/* Converts a large-file snapshot into editable text without reading the file
+ * again. On allocation failure the snapshot remains open and unchanged. */
+bool editor_document_enable_editing(struct editor_document *document);
+
 /* Loads the file at `path`. A missing file gives an empty document. A NULL
- * path gives a new empty document with no file. */
+ * path gives a new empty document with no file. Files above the large-file
+ * threshold open read-only until the user enables editing. */
 bool editor_document_open(struct editor_document *document, const char *path);
 /* Reloads an existing file. On failure, including deletion, keeps the buffer. */
 bool editor_document_reload(struct editor_document *document);
