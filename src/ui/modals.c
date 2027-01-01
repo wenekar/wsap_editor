@@ -118,6 +118,8 @@ typedef struct wsap_modal_extra {
     void *action_ud;
     struct wsap_removal *removal;
     bool return_git_row;
+    char *branch_query;
+    size_t branch_selection;
     char *project_path;
     uint64_t project_device;
     uint64_t project_inode;
@@ -281,6 +283,8 @@ static void modal_extra_reset_state(wsap_modal_extra *ex)
     wsap_removal_destroy(ex->removal);
     ex->removal = NULL;
     ex->return_git_row = false;
+    free(ex->branch_query);
+    ex->branch_query = NULL;
     free(ex->project_path);
     ex->project_path = NULL;
     ex->project_bound = false;
@@ -2379,6 +2383,7 @@ static void modal_placeholder_for(const wsap_ide *ide, char *out, size_t cap)
     case WSAP_MODAL_RECENT_FILES: snprintf(out, cap, "Search recent files..."); break;
     case WSAP_MODAL_RECENT_PROJECTS: snprintf(out, cap, "Open recent project (Shift+Del to remove)..."); break;
     case WSAP_MODAL_BRANCHES: snprintf(out, cap, "Checkout branch..."); break;
+    case WSAP_MODAL_BRANCH_FILTER: snprintf(out, cap, "Filter branches..."); break;
     case WSAP_MODAL_STASHES: snprintf(out, cap, "Apply stash (Shift+Enter to pop)..."); break;
     case WSAP_MODAL_WORKTREES: snprintf(out, cap, "Open worktree..."); break;
     case WSAP_MODAL_UI_FONT: snprintf(out, cap, "Search installed fonts..."); break;
@@ -2982,6 +2987,15 @@ static void populate_picker(wsap_ide *ide, wsap_modal_kind kind)
         break;
     }
 
+    case WSAP_MODAL_BRANCH_FILTER: {
+        static const char *const labels[] = { "All branches", "Local branches", "Remote branches" };
+        snprintf(ide->modal_title, sizeof(ide->modal_title), "Filter Branches");
+        for (int i = 0; i < 3; ++i)
+            picker_push(&items, &count, &cap, labels[i],
+                        i == ide->branch_filter ? "Current filter" : NULL, labels[i], i);
+        break;
+    }
+
     case WSAP_MODAL_BRANCHES: {
         if (ide->branch_filter == 1) snprintf(ide->modal_title, sizeof(ide->modal_title), "Branches (Local)");
         else if (ide->branch_filter == 2) snprintf(ide->modal_title, sizeof(ide->modal_title), "Branches (Remote)");
@@ -3511,6 +3525,27 @@ static bool modal_input_key_capture(wui_tk_widget *widget, const wui_tk_ui_event
     if (ide->modal_kind == WSAP_MODAL_NONE) return false;
 
     const wui_tk_key_event *ke = &event->data.key;
+    if (ide->modal_kind == WSAP_MODAL_BRANCHES || ide->modal_kind == WSAP_MODAL_BRANCH_FILTER) {
+        if (ide->modal_kind == WSAP_MODAL_BRANCH_FILTER && ke->key == WUI_TK_UI_KEY_ESCAPE) {
+            wsap_modals_toggle_branch_filter(ide);
+            return true;
+        }
+        wsap_keystroke stroke;
+        if (ke->mods && wsap_ide_key_to_stroke(ke, &stroke)) {
+            wsap_ctx_kv pairs[8];
+            wsap_context_env env;
+            wsap_key_match match = {0};
+            wsap_ide_fill_context(ide, NULL, NULL, pairs, 8, NULL, &env);
+            if (wsap_keymap_resolve(ide->keymap, NULL, 0, &stroke, &env, &match, NULL, 0, NULL)
+                    == WSAP_KEY_MATCH &&
+                (match.action_id == WSAP_ACT_BRANCH_PICKER_TOGGLE_FILTER_MENU ||
+                 (ide->modal_kind == WSAP_MODAL_BRANCHES &&
+                  match.action_id == WSAP_ACT_BRANCH_PICKER_CYCLE_BRANCH_FILTER))) {
+                if (!ke->repeat) wsap_dispatch_action(ide, match.action_id, NULL);
+                return true;
+            }
+        }
+    }
     if (ke->key == WUI_TK_UI_KEY_ESCAPE) {
         wsap_modals_close(ide);
         return true;
@@ -3842,7 +3877,7 @@ static void open_modal(wsap_ide *ide, wsap_modal_kind kind, bool keep_query)
     ide->modal_kind = kind;
     if (!keep_query) ide->modal_query[0] = '\0';
     if (modal_is_picker(kind) && kind != WSAP_MODAL_NEW_PROCESS &&
-        kind != WSAP_MODAL_REFERENCES) {
+        kind != WSAP_MODAL_REFERENCES && kind != WSAP_MODAL_BRANCH_FILTER) {
         ide->last_picker_kind = kind;
     }
     populate_picker(ide, kind);
@@ -3854,6 +3889,59 @@ void wsap_modals_open(wsap_ide *ide, wsap_modal_kind kind)
     if (kind == WSAP_MODAL_DEBUG_SESSIONS || kind == WSAP_MODAL_NEW_PROCESS)
         (void)wsap_ide_reload_debug_configs(ide);
     open_modal(ide, kind, false);
+}
+
+static void set_branch_filter(wsap_ide *ide, int filter)
+{
+    const char *label = filter == 0 ? "Branches: All" :
+                        filter == 1 ? "Branches: Local" : "Branches: Remote";
+    ide->branch_filter = filter;
+    wsap_ide_show_toast(ide, label, NULL);
+}
+
+void wsap_modals_cycle_branch_filter(wsap_ide *ide)
+{
+    if (!ide) return;
+    set_branch_filter(ide, (ide->branch_filter + 1) % 3);
+    wsap_modals_reload_picker(ide, WSAP_MODAL_BRANCHES);
+}
+
+static void finish_branch_filter(wsap_ide *ide, int filter)
+{
+    wsap_modal_extra *ex = modal_extra_get(ide);
+    if (!ex || (!ex->branch_query && filter < 0)) {
+        wsap_modals_close(ide);
+        return;
+    }
+    snprintf(ide->modal_query, sizeof(ide->modal_query), "%s", ex->branch_query ? ex->branch_query : "");
+    size_t row = ex->branch_selection;
+    bool keep_row = filter < 0 || filter == ide->branch_filter;
+    if (filter >= 0) set_branch_filter(ide, filter);
+    open_modal(ide, WSAP_MODAL_BRANCHES, true);
+    if (keep_row && row < modal_visible_count(ide)) {
+        ide->picker_selected = row;
+        wsap_modals_refresh(ide);
+    }
+}
+
+void wsap_modals_toggle_branch_filter(wsap_ide *ide)
+{
+    if (!ide) return;
+    if (ide->modal_kind == WSAP_MODAL_BRANCH_FILTER) {
+        finish_branch_filter(ide, -1);
+        return;
+    }
+    wsap_modal_extra *ex = modal_extra_ensure(ide);
+    if (!ex) return;
+    bool from_branches = ide->modal_kind == WSAP_MODAL_BRANCHES;
+    char *query = from_branches ? strdup(ide->modal_query) : NULL;
+    if (from_branches && !query) return;
+    size_t row = from_branches ? ide->picker_selected : 0;
+    open_modal(ide, WSAP_MODAL_BRANCH_FILTER, false);
+    ex->branch_query = query;
+    ex->branch_selection = row;
+    ide->picker_selected = (size_t)ide->branch_filter;
+    wsap_modals_refresh(ide);
 }
 
 void wsap_modals_open_font_size(wsap_ide *ide, wsap_modal_kind kind)
@@ -4575,6 +4663,10 @@ static void overlay_host_layout(wui_tk_widget *widget, wui_tk_rect2f bounds)
         size.y = fminf(size.y, fmaxf(0, bounds.height - 16));
     }
     float free_h = wui_tk_max_f(0.0f, bounds.height - size.y);
+    if (h->role == WSAP_OVERLAY_ROLE_MODAL && h->ide->modal_kind == WSAP_MODAL_BRANCH_FILTER) {
+        float chrome = 37 + 35 + 8 + 2; /* input, footer, padding, border */
+        size.y = fminf(size.y, chrome + 3 * wsap_picker_row_height(h->ide));
+    }
     if (h->role == WSAP_OVERLAY_ROLE_MODAL && wsap_modal_lists_files(h->ide->modal_kind)) {
         /* Anchor the input to the full-height picker. Filtering a long list
          * must not move the input or resize the preview on every keystroke. */
@@ -5427,6 +5519,11 @@ bool wsap_modals_confirm(wsap_ide *ide, bool secondary)
         wsap_modals_close(ide);
         wsap_ide_show_toast(ide, "The original tab changed. Reopen the dialog.", NULL);
         return false;
+    }
+    if (ide->modal_kind == WSAP_MODAL_BRANCH_FILTER) {
+        if (ide->picker_selected >= modal_visible_count(ide)) return false;
+        finish_branch_filter(ide, ide->picker_items[ide->picker_selected].index);
+        return true;
     }
     if (ex && ex->confirm_active) {
         confirm_resolve(ide, secondary ? WSAP_DIRTY_DISCARD : WSAP_DIRTY_SAVE);
@@ -6500,6 +6597,12 @@ static wui_tk_button *picker_action(wsap_ide *ide, wui_tk_widget *footer, wsap_i
     return button;
 }
 
+static void filter_branches(wui_tk_button *button, void *data)
+{
+    (void)button;
+    wsap_modals_toggle_branch_filter(data);
+}
+
 static void ensure_picker_ui(wsap_ide *ide)
 {
     wsap_modal_extra *ex = modal_extra_ensure(ide);
@@ -6585,6 +6688,16 @@ static void ensure_picker_ui(wsap_ide *ide)
     wui_tk_widget *footer = wui_tk_row_new(ide->modal_list);
     if (footer) {
         wui_tk_widget_set_class(footer, "ide-picker-footer");
+        if (ide->modal_kind == WSAP_MODAL_BRANCHES) {
+#ifdef __APPLE__
+            const char *key = "Cmd+K";
+#else
+            const char *key = "Ctrl+K";
+#endif
+            wui_tk_button *filter = picker_action(ide, footer, WSAP_ICON_FILTER,
+                                                  "Filter Branches", "Filter", key);
+            if (filter) wui_tk_button_on_click(filter, filter_branches, ide);
+        }
         if (ex->symbol_preview) {
             ex->preview_button = picker_action(ide, footer, WSAP_ICON_EYE, "Toggle Preview  " PICKER_PREVIEW_KEY,
                                                "Preview", PICKER_PREVIEW_KEY);

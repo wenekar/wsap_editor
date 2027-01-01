@@ -14,6 +14,13 @@ struct wsap_lsp_location;
 /* Opens a fuzzy picker or modal dialog overlay inside ide. */
 void wsap_modals_open(wsap_ide *ide, wsap_modal_kind kind);
 
+/* Opens the branch filter choices or returns to the previous branch query.
+ * The selected filter changes only on confirmation. */
+void wsap_modals_toggle_branch_filter(wsap_ide *ide);
+
+/* Advances the branch scope and refreshes an open branch picker. */
+void wsap_modals_cycle_branch_filter(wsap_ide *ide);
+
 /* Opens the UI, buffer, or terminal font picker with its size selected for editing. */
 void wsap_modals_open_font_size(wsap_ide *ide, wsap_modal_kind kind);
 

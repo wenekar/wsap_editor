@@ -2119,18 +2119,6 @@ static bool editor_block_comment(const wsap_editor_view *ev,
     return true;
 }
 
-static void toggle_branch_filter(wsap_ide *ide)
-{
-    ide->branch_filter = (ide->branch_filter + 1) % 3;
-    const char *label = ide->branch_filter == 0 ? "Branches: All"
-                      : ide->branch_filter == 1 ? "Branches: Local"
-                      : "Branches: Remote";
-    if (ide->modal_kind == WSAP_MODAL_BRANCHES) {
-        wsap_modals_refresh(ide);
-    }
-    wsap_ide_show_toast(ide, label, NULL);
-}
-
 static const wsap_picker_entry *selected_visible_picker_entry(const wsap_ide *ide)
 {
     if (!ide || ide->picker_selected >= ide->picker_count) {
@@ -2514,7 +2502,7 @@ bool wsap_dispatch_action(wsap_ide *ide, wsap_action_id id, const char *arg_json
 
     /* --- Branch picker & branches --- */
     case WSAP_ACT_BRANCH_PICKER_CYCLE_BRANCH_FILTER:
-        toggle_branch_filter(ide);
+        wsap_modals_cycle_branch_filter(ide);
         return true;
     case WSAP_ACT_BRANCH_PICKER_DELETE_BRANCH:
         delete_selected_branch(ide, false);
@@ -2523,7 +2511,7 @@ bool wsap_dispatch_action(wsap_ide *ide, wsap_action_id id, const char *arg_json
         delete_selected_branch(ide, true);
         return true;
     case WSAP_ACT_BRANCH_PICKER_TOGGLE_FILTER_MENU:
-        toggle_branch_filter(ide);
+        wsap_modals_toggle_branch_filter(ide);
         return true;
     case WSAP_ACT_BRANCHES_OPEN_RECENT:
         wsap_modals_open(ide, WSAP_MODAL_BRANCHES);

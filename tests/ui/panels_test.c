@@ -1799,6 +1799,51 @@ static void assert_git_selection(wsap_ide *ide, const char *expected, bool stage
     assert(!strcmp(path, expected) && selected_staged == staged);
 }
 
+static void test_branch_filter(const char *root)
+{
+    char repo[PATH_MAX], file[PATH_MAX];
+    init_git_fixture(root, "filter", repo, file);
+    test_run_tool(repo, (const char *const[]){"git", "update-ref", "refs/remotes/origin/main", "HEAD", NULL});
+    wsap_ide ide;
+    assert(wsap_ide_init(&ide, true));
+    wui_tk_surface surface;
+    wui_tk_font_session *fonts = show_panel_surface(&ide, &surface, (wui_tk_vec2i){960, 640});
+    wsap_ide_open_folder(&ide, repo);
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_BRANCH_PICKER_TOGGLE_FILTER_MENU, NULL));
+    assert(ide.branch_filter == 0 && ide.picker_count == 3);
+    assert(!strcmp(ide.picker_items[1].label, "Local branches"));
+    press_key(&surface, WUI_TK_UI_KEY_DOWN, 0);
+    press_key(&surface, WUI_TK_UI_KEY_ENTER, 0);
+    assert(ide.modal_kind == WSAP_MODAL_BRANCHES && ide.branch_filter == 1);
+    assert(!strcmp(ide.toast_text, "Branches: Local"));
+    assert(ide.picker_count == 1 && !strcmp(ide.picker_items[0].label, "main"));
+    snprintf(ide.modal_query, sizeof(ide.modal_query), "mai");
+    wui_tk_input_set_text(ide.modal_input, ide.modal_query);
+#ifdef __APPLE__
+    const uint32_t modifier = WUI_TK_UI_MOD_SUPER;
+#else
+    const uint32_t modifier = WUI_TK_UI_MOD_CTRL;
+#endif
+    press_stroke(&surface, (wui_tk_key_event){.key = WUI_TK_UI_KEY_CHAR, .keycode = 'k', .mods = modifier});
+    assert(ide.branch_filter == 1 && ide.picker_count == 3 && ide.picker_selected == 1);
+    press_key(&surface, WUI_TK_UI_KEY_DOWN, 0);
+    press_key(&surface, WUI_TK_UI_KEY_ESCAPE, 0);
+    assert(ide.modal_kind == WSAP_MODAL_BRANCHES && ide.branch_filter == 1);
+    assert(!strcmp(ide.modal_query, "mai") && !strcmp(wui_tk_input_text(ide.modal_input), "mai"));
+    press_stroke(&surface, (wui_tk_key_event){.key = WUI_TK_UI_KEY_CHAR, .keycode = 'i',
+                                              .mods = modifier | WUI_TK_UI_MOD_SHIFT});
+    assert(ide.branch_filter == 2 && ide.picker_count == 1);
+    assert(!strcmp(ide.toast_text, "Branches: Remote"));
+    assert(!strcmp(ide.picker_items[0].label, "origin/main"));
+    assert(!strcmp(ide.modal_query, "mai"));
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_BRANCH_PICKER_CYCLE_BRANCH_FILTER, NULL));
+    assert(ide.picker_count == 2 && ide.branch_filter == 0);
+    wsap_modals_close(&ide);
+    assert(wui_tk_surface_finish(&surface));
+    wsap_ide_destroy(&ide);
+    wui_tk_font_done_session(fonts);
+}
+
 static void test_git_keyboard(const char *root)
 {
     char repo[PATH_MAX], file[PATH_MAX], added[PATH_MAX];
@@ -3264,6 +3309,7 @@ int main(void)
     test_git_history_and_close(root);
     test_git_discard_commands(root);
     test_git_discard(root);
+    test_branch_filter(root);
     test_git_keyboard(root);
     test_git_jump_history(root);
     test_git_remote_buttons(root);

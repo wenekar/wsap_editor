@@ -6218,6 +6218,8 @@ void wsap_ide_fill_context(const wsap_ide *ide, const char *const **out_flags,
         if (ide->modal_kind != WSAP_MODAL_NONE) {
             flags_buf[nf++] = "menu";
             flags_buf[nf++] = "Picker";
+            if (ide->modal_kind == WSAP_MODAL_BRANCHES || ide->modal_kind == WSAP_MODAL_BRANCH_FILTER)
+                flags_buf[nf++] = "GitBranchSelector";
         }
         if (ide->modal_kind == WSAP_MODAL_NONE &&
             (ide->focused_dock < 0 || ide->focus_part == WSAP_FOCUS_TERMINAL))

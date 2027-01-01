@@ -63,6 +63,10 @@ Clean files reload automatically when modified on disk. When an open file has un
 
 In Changes, use the branch button to switch branches and the menu beside Commit for additional Git actions; switching to History preserves your draft commit message. Select a file with `Up` and `Down`, press `Enter` to open its diff, or press `Alt+Enter` on Linux and Windows to open the file itself. Choose Unified or Split to set the layout for new diff tabs. Inside a diff tab, use the toolbar arrows to step between changes, use the hunk or file buttons to stage, unstage, or discard a hunk or the whole file, and click any collapsed gap to expand unchanged lines. Diff tabs stay synchronized with edits, commits, and external file changes and support Find, copy, and Vim motions.
 
+In the branch picker, click **Filter** or press `Ctrl+K` (`Cmd+K` on macOS) to choose All,
+Local, or Remote. Press `Escape` to return to the same query without changing the filter.
+`Ctrl+Shift+I` (`Cmd+Shift+I` on macOS) cycles the filter directly.
+
 **Git: Trash Untracked Files** and **Git: Restore Tracked Files** open a review of the affected
 paths. Select a file to inspect its diff. Press `Escape` to cancel. Trash moves the listed
 files to the system Trash or Recycle Bin. Restore replaces unstaged changes with the staged

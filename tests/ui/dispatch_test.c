@@ -1734,7 +1734,7 @@ static void test_fold_navigation(const char *root)
     }
 }
 
-static void test_all_actions_exhaustive(const char *root)
+static void test_action_routing(const char *root)
 {
     char sample_path[PATH_MAX];
     test_path_join(sample_path, sizeof(sample_path), root, "sample.c");
@@ -1748,6 +1748,18 @@ static void test_all_actions_exhaustive(const char *root)
     assert(!wsap_dispatch_action(&ide, WSAP_ACT_NONE, NULL));
     assert(!wsap_dispatch_action(&ide, WSAP_ACT_COUNT, NULL));
     assert(!wsap_dispatch_action(NULL, WSAP_ACT_EDITOR_MOVE_RIGHT, NULL));
+
+    /* The dispatcher consumes a disabled shortcut without editing the tab.
+     * The routing sweep below therefore cannot establish command behavior. */
+    wsap_editor_view *editor = wsap_ide_active_editor(&ide);
+    assert(editor);
+    uint64_t revision = editor_document_revision(editor->doc);
+    wsap_focus_part previous = ide.focus_part;
+    ide.focus_part = WSAP_FOCUS_TERMINAL;
+    assert(!wsap_action_enabled_for_focus(&ide, WSAP_ACT_EDITOR_DELETE_LINE));
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_EDITOR_DELETE_LINE, NULL));
+    assert(editor_document_revision(editor->doc) == revision);
+    ide.focus_part = previous;
 
     /* Exercise every registered action with NULL arguments. */
     size_t total = wsap_action_count();
@@ -1988,10 +2000,10 @@ int main(void)
     test_terminal_commands(root);
     test_floating_commands();
     test_close_during_dispatch();
-    test_all_actions_exhaustive(root);
+    test_action_routing(root);
     test_targeted_behavior(root);
     test_ub_and_shell_regressions(root);
     test_temp_dir_remove(root);
-    printf("dispatch_test: PASS (%zu actions verified)\n", wsap_action_count());
+    printf("dispatch_test: PASS (%zu action IDs accepted, including disabled shortcuts)\n", wsap_action_count());
     return 0;
 }

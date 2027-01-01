@@ -12,7 +12,8 @@ bool wsap_action_enabled_for_focus(const wsap_ide *ide, wsap_action_id id);
 
 /* Executes a registered IDE action on ide. arg_json can be NULL
  * or a borrowed JSON string matching the binding argument from keymap.c.
- * Returns true when the action was recognized and handled. */
+ * Returns true when dispatch consumes the action, including when the current
+ * focus disables it. The return value does not indicate operation success. */
 bool wsap_dispatch_action(wsap_ide *ide, wsap_action_id id, const char *arg_json);
 
 /* Copies the tab's project-relative path and the primary selection's
