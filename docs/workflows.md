@@ -119,9 +119,10 @@ After an unexpected exit, start the editor without arguments to reopen unsaved t
 | Original file still matches | The tab reopens with your edits. Review them and save explicitly to resume autosave. |
 | File changed or disappeared | The editor opens a separate recovered copy. Choose Save As to keep it. |
 | Last record was incomplete | The editor recovers through the last complete edit and shows a warning. |
+| The editor exited while it was copying a large original | The editor can still replay edits if the disk file matches. Otherwise it keeps the draft files and reports incomplete recovery. |
 | Save, undo to the saved version, or confirm Don’t Save | The editor removes that draft. Cancel keeps the draft. |
 
-Drafts contain unencrypted text in the `recovery` directory beside `session.json`. Set `WSAP_NO_SESSION=1` before launch to disable both recording and restoration of drafts and layout. Recovery covers an editor crash. A power failure can still lose recent writes.
+Drafts contain unencrypted text in the `recovery` directory beside `session.json`. A large draft may also have a matching `.base` file. Keep the pair together. Set `WSAP_NO_SESSION=1` before launch to disable saving and restoring drafts and layout. Recovery covers an editor crash. A power failure can still lose recent writes.
 
 ## Record and inspect frame timings
 

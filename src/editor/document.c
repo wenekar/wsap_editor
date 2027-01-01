@@ -22,6 +22,7 @@ struct editor_document {
     /* Plain UTF-8 retains the exact file bytes in the original text buffer.
      * Only a recovery journal needs their checksum. */
     bool base_hash_pending;
+    bool original_is_base;
     /* The byte length of the base text after decode. The journal replay
      * starts from that text, not from the file bytes. */
     uint64_t base_length;
@@ -91,15 +92,27 @@ bool editor_document_start_draft(struct editor_document *document, const char *p
         !editor_document_modified(document) || (document->journal && !document->draft))
         return false;
     uint64_t length = editor_text_length(document->text);
-    if (length > UINT32_MAX - 2) return false;
     char *name = strdup(pattern);
     if (!name) return false;
-    struct editor_session session = journal_session(document);
-    char *heap = NULL;
-    const char *bytes = editor_text_read(document->text, 0, length, NULL, 0, &heap);
-    struct editor_journal *draft = bytes ? editor_journal_draft(
-        name, &session, bytes, (size_t)length, document->encoding) : NULL;
-    free(heap);
+    struct editor_journal *draft = NULL;
+    /* Small inline copies cost less than starting a worker. */
+    if (document->original_is_base && document->base.present && document->base_length >= 16384 &&
+        !editor_journal_backup_failed(document->journal)) {
+        struct editor_session session = {
+            .path = document->path, .base = document->base, .base_hash = document->base_hash,
+        };
+        draft = editor_journal_delta_draft(name, &session, document->text, document->encoding,
+                                           document->base_hash_pending);
+        if (!draft) memcpy(name, pattern, strlen(pattern) + 1);
+    }
+    if (!draft && length <= UINT32_MAX - 2) {
+        struct editor_session session = journal_session(document);
+        char *heap = NULL;
+        const char *bytes = editor_text_read(document->text, 0, length, NULL, 0, &heap);
+        if (bytes)
+            draft = editor_journal_draft(name, &session, bytes, (size_t)length, document->encoding);
+        free(heap);
+    }
     if (!draft) {
         free(name);
         return false;
@@ -235,7 +248,7 @@ static bool open_document(struct editor_document *document, const char *path, bo
         document->path = NULL;
         document->base = (struct editor_file_state){0};
         document->base_hash = editor_file_hash("", 0);
-        document->base_hash_pending = false;
+        document->base_hash_pending = document->original_is_base = false;
         document->base_length = 0;
         document->utf8_prefix = document->utf8_suffix = 0;
         editor_undo_clear(document->undo);
@@ -298,6 +311,7 @@ static bool open_document(struct editor_document *document, const char *path, bo
     free(document->path);
     document->path = new_path;
     document->base = base;
+    document->original_is_base = true;
     document->base_hash_pending = plain;
     document->base_hash = hash;
     document->base_length = text_length;
@@ -714,9 +728,10 @@ static bool save_document(struct editor_document *document,
                   !document->encoding.bom && valid_utf8(document, text, length);
     if (!direct) {
         file_bytes = editor_encoding_encode(text, length, document->encoding, &file_length);
-        free(text);
-        if (!file_bytes)
+        if (!file_bytes) {
+            free(text);
             return false;
+        }
     }
     struct editor_file_state state;
     bool ok = editor_file_save_checked(document->path, file_bytes, file_length, expected, &state);
@@ -726,14 +741,11 @@ static bool save_document(struct editor_document *document,
                                               document->encoding);
         document->base = state;
         document->saved_encoding = document->encoding;
+        document->original_is_base = true;
         document->base_hash_pending = direct;
-        if (direct) {
-            editor_text_rebase(document->text, file_bytes);
-            file_bytes = NULL;
-            document->utf8_prefix = document->utf8_suffix = length;
-        } else {
-            document->base_hash = editor_file_hash(file_bytes, file_length);
-        }
+        editor_text_rebase(document->text, text);
+        if (direct) document->utf8_prefix = document->utf8_suffix = length;
+        else document->base_hash = editor_file_hash(file_bytes, file_length);
         document->base_length = length;
         editor_undo_mark_saved(document->undo);
         /* The saved group ends here. An edit after the save is a new change
@@ -741,8 +753,11 @@ static bool save_document(struct editor_document *document,
         editor_undo_break(document->undo);
         journal_restart(document);
     }
-    free(file_bytes);
-    if (!ok) errno = error;
+    if (!direct) free(file_bytes);
+    if (!ok) {
+        free(text);
+        errno = error;
+    }
     return ok;
 }
 
@@ -846,7 +861,8 @@ bool editor_document_journal_cursor(struct editor_document *document,
 
 bool editor_document_journal_ok(const struct editor_document *document)
 {
-    return document && (!document->journal || document->journal_ok);
+    return document && (!document->journal || (document->journal_ok &&
+                         !editor_journal_backup_failed(document->journal)));
 }
 
 bool editor_document_take_recovery(struct editor_document *document,
@@ -871,7 +887,7 @@ bool editor_document_take_recovery(struct editor_document *document,
     document->lossy = recovery->lossy;
     document->mark_ignored = recovery->mark_ignored;
     document->base_hash = recovery->detached ? editor_file_hash("", 0) : recovery->base_hash;
-    document->base_hash_pending = false;
+    document->base_hash_pending = document->original_is_base = false;
     document->base_length = recovery->detached ? 0 : recovery->base_length;
     editor_undo_clear(document->undo);
     /* Compare decoded text. A byte order mark is part of the file only. */

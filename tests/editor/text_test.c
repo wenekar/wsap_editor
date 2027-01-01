@@ -530,8 +530,29 @@ static void test_snapshot(void)
     editor_text_destroy(plain);
 }
 
+static void test_retained_original(void)
+{
+    struct editor_text *text = editor_text_create();
+    assert(text && !editor_text_retain_original(text));
+    assert(editor_text_set(text, "original", 8));
+    const char *bytes = editor_text_original(text, NULL);
+    struct editor_text_storage *first = editor_text_retain_original(text);
+    struct editor_text_storage *second = editor_text_retain_original(text);
+    uint64_t prefix, suffix;
+    assert(first && second && editor_text_unchanged_ends(text, &prefix, &suffix));
+    assert(prefix == 8 && !suffix);
+    assert(editor_text_replace(text, 2, 1, "XX", 2));
+    assert(editor_text_unchanged_ends(text, &prefix, &suffix) && prefix == 2 && suffix == 5);
+    editor_text_rebase(text, editor_text_dup(text, NULL));
+    editor_text_release_original(first);
+    editor_text_destroy(text);
+    assert(!memcmp(bytes, "original", 8));
+    editor_text_release_original(second);
+}
+
 int main(void)
 {
+    test_retained_original();
     test_snapshot();
     test_insert_and_delete();
     test_line_index();

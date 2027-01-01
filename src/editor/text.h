@@ -65,6 +65,18 @@ bool editor_text_printable_ascii(const struct editor_text *text, const char *byt
  * for an empty buffer. Snapshots have no piece buffer. The byte count is optional. */
 const char *editor_text_original(const struct editor_text *text, size_t *length);
 
+struct editor_text_storage;
+
+/* Keeps the current original bytes alive through edits, rebase and destruction.
+ * The caller must release the handle once, on any thread. Returns NULL on
+ * allocation failure or without a piece buffer. */
+struct editor_text_storage *editor_text_retain_original(struct editor_text *text);
+/* Releases a retained original. NULL is allowed. */
+void editor_text_release_original(struct editor_text_storage *storage);
+/* Reports nonoverlapping runs at both ends still backed by the original.
+ * Returns false for immutable snapshots. Both outputs are required. */
+bool editor_text_unchanged_ends(const struct editor_text *text, uint64_t *prefix, uint64_t *suffix);
+
 /* Takes ownership of a successful editor_text_dup() of the current text.
  * The caller must not edit the text between the copy and this call. */
 void editor_text_rebase(struct editor_text *text, char *copy);

@@ -5,6 +5,7 @@
 #endif
 
 #include <assert.h>
+#include <dirent.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,7 +58,27 @@ static void crash(const char *mode, const char *path)
 {
     wsap_ide ide;
     start(&ide);
-    if (!strcmp(mode, "resume")) {
+    if (!strcmp(mode, "large")) {
+        wsap_tab *tab = wsap_ide_open_file(&ide, path, 1, 1);
+        insert(tab, "n");
+        insert(tab, "ew ");
+        char *dir = wsap_settings_recovery_dir();
+        DIR *entries = opendir(dir);
+        assert(entries);
+        struct dirent *entry;
+        size_t logs = 0;
+        while ((entry = readdir(entries))) {
+            if (strncmp(entry->d_name, "draft-", 6) || strchr(entry->d_name, '.')) continue;
+            char file[PATH_MAX];
+            test_path_join(file, sizeof(file), dir, entry->d_name);
+            struct editor_file_state state;
+            assert(editor_file_state_get(file, &state) && state.size < 1024);
+            ++logs;
+        }
+        closedir(entries);
+        free(dir);
+        assert(logs == 1);
+    } else if (!strcmp(mode, "resume")) {
         assert(wsap_ide_restore_session(&ide));
         wsap_tab *tab = wsap_ide_active_tab(&ide);
         check_text(tab, "new text\n");
@@ -151,6 +172,34 @@ static void test_without_layout(const char *self, const char *root, const char *
     check_clean_start();
 }
 
+static void test_encoded(const char *self, const char *root, const char *path)
+{
+    const size_t chars = 65536;
+    char *data = malloc(2 * chars + 2);
+    assert(data);
+    memcpy(data, "\xff\xfe", 2);
+    for (size_t i = 0; i < chars; ++i) memcpy(data + 2 + 2 * i, "a\0", 2);
+    test_write_file(path, data, 2 * chars + 2);
+    run_child(self, root, "large", path);
+    wsap_ide ide;
+    start(&ide);
+    assert(wsap_ide_restore_session(&ide));
+    wsap_tab *tab = wsap_ide_active_tab(&ide);
+    assert(tab && tab->editor && editor_document_modified(tab->editor->doc));
+    struct editor_encoding_info encoding = editor_document_encoding(tab->editor->doc);
+    assert(encoding.encoding == EDITOR_ENCODING_UTF16_LE && encoding.bom);
+    assert(wsap_ide_save_tab(&ide, tab, false));
+    size_t length;
+    char *saved = editor_file_read(path, &length);
+    assert(saved && length == 2 * chars + 10);
+    assert(!memcmp(saved, "\xff\xfe" "n\0e\0w\0 \0", 10));
+    assert(!memcmp(saved + 10, data + 2, 2 * chars));
+    free(saved);
+    free(data);
+    wsap_ide_destroy(&ide);
+    check_clean_start();
+}
+
 static void test_explicit_target(const char *self, const char *root, const char *path)
 {
     char other[PATH_MAX];
@@ -229,6 +278,7 @@ int main(int argc, char **argv)
     test_without_layout(self, root, path);
     test_explicit_target(self, root, path);
     test_canceled_quit();
+    test_encoded(self, root, path);
     test_external_change(self, root, path, true);
     test_external_change(self, root, path, false);
     test_write_string(path, "text\n");

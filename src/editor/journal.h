@@ -19,6 +19,7 @@ struct editor_session {
 };
 
 struct editor_journal;
+struct editor_text;
 
 /* Creates the journal and writes the session record. */
 struct editor_journal *editor_journal_create(const char *path,
@@ -29,6 +30,16 @@ struct editor_journal *editor_journal_create(const char *path,
 struct editor_journal *editor_journal_draft(char *pattern, const struct editor_session *session,
                                             const char *text, size_t length,
                                             struct editor_encoding_info encoding);
+/* Records the changed range now and copies the original UTF-8 text on a worker.
+ * Set plain when the original is byte-for-byte the disk file and its hash
+ * has not been computed. Otherwise provide the encoded hash in session.
+ * Text may change or be destroyed on return. Until the copy completes, replay
+ * requires the unchanged disk file. */
+struct editor_journal *editor_journal_delta_draft(char *pattern, const struct editor_session *session,
+                                                  struct editor_text *text,
+                                                  struct editor_encoding_info encoding, bool plain);
+/* Reports a failed background copy, if one was started. */
+bool editor_journal_backup_failed(const struct editor_journal *journal);
 /* Takes exclusive ownership of an existing draft without truncating it.
  * Returns NULL if it is in use or cannot be opened. Release with destroy. */
 struct editor_journal *editor_journal_claim(const char *path);

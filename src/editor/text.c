@@ -19,9 +19,15 @@ struct editor_buffer {
     uint64_t gap, gap_length;
 };
 
+struct editor_text_storage {
+    char *bytes;
+    atomic_uint refs;
+};
+
 struct editor_original {
     char *bytes;
     uint64_t length;
+    struct editor_text_storage *shared;
 };
 
 struct editor_piece {
@@ -519,6 +525,44 @@ struct editor_text *editor_text_create(void)
     return text;
 }
 
+struct editor_text_storage *editor_text_retain_original(struct editor_text *text)
+{
+    if (!text || !text->original.bytes) return NULL;
+    struct editor_text_storage *shared = text->original.shared;
+    if (!shared) {
+        shared = malloc(sizeof(*shared));
+        if (!shared) return NULL;
+        shared->bytes = text->original.bytes;
+        atomic_init(&shared->refs, 1u);
+        text->original.shared = shared;
+    }
+    atomic_fetch_add_explicit(&shared->refs, 1u, memory_order_relaxed);
+    return shared;
+}
+
+void editor_text_release_original(struct editor_text_storage *storage)
+{
+    if (storage && atomic_fetch_sub_explicit(&storage->refs, 1u, memory_order_acq_rel) == 1u) {
+        free(storage->bytes);
+        free(storage);
+    }
+}
+
+static void release_original(struct editor_original *original)
+{
+    if (original->shared) editor_text_release_original(original->shared);
+    else free(original->bytes);
+}
+
+bool editor_text_unchanged_ends(const struct editor_text *text, uint64_t *prefix, uint64_t *suffix)
+{
+    if (!text || !prefix || !suffix || text->snapshot) return false;
+    uint64_t rest = node_bytes(text->root) - text->prefix;
+    *prefix = text->prefix;
+    *suffix = text->suffix < rest ? text->suffix : rest;
+    return true;
+}
+
 static void release_text(struct editor_text *text)
 {
     if (text->snapshot) {
@@ -526,7 +570,7 @@ static void release_text(struct editor_text *text)
         free(text->snapshot);
     }
     node_free(text->root, NULL);
-    free(text->original.bytes);
+    release_original(&text->original);
     free(text->added.bytes);
 }
 
@@ -660,7 +704,7 @@ bool editor_text_take(struct editor_text *text, char *bytes, size_t length)
     if (!text || (!bytes && length))
         return false;
     struct editor_text next = {
-        .original = {bytes, length},
+        .original = {.bytes = bytes, .length = length},
         .prefix = length, .suffix = length,
         .id = text->id,
         .revision = text->revision + 1,
@@ -721,9 +765,9 @@ void editor_text_rebase(struct editor_text *text, char *copy)
      * subtree sizes, and the undo history are still valid. */
     uint64_t length = node_bytes(text->root);
     rebase_node(text->root, 0, false);
-    free(text->original.bytes);
+    release_original(&text->original);
     free(text->added.bytes);
-    text->original = (struct editor_original){copy, length};
+    text->original = (struct editor_original){.bytes = copy, .length = length};
     text->added = (struct editor_buffer){0};
     text->prefix = text->suffix = length;
 }

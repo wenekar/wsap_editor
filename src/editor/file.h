@@ -60,5 +60,7 @@ bool editor_file_save_checked(const char *path, const char *bytes, size_t length
 
 /* Hashes the bytes. The journal uses the hash to identify the base text. */
 uint64_t editor_file_hash(const char *bytes, size_t length);
+/* Extends a prior editor_file_hash over the next contiguous bytes. */
+uint64_t editor_file_hash_extend(uint64_t hash, const char *bytes, size_t length);
 
 #endif

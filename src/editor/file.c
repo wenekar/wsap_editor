@@ -19,7 +19,11 @@
 
 uint64_t editor_file_hash(const char *bytes, size_t length)
 {
-    uint64_t hash = 0xCBF29CE484222325ull;
+    return editor_file_hash_extend(UINT64_C(0xCBF29CE484222325), bytes, length);
+}
+
+uint64_t editor_file_hash_extend(uint64_t hash, const char *bytes, size_t length)
+{
     for (size_t i = 0; i < length; i++) {
         hash ^= (unsigned char)bytes[i];
         hash *= 0x100000001B3ull;

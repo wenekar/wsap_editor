@@ -15,6 +15,7 @@
 
 #include "editor/file.h"
 #include "editor/journal.h"
+#include "editor/text.h"
 #include "../test_support.h"
 
 static void expect_text(const struct editor_recovery *recovery, const char *expected)
@@ -218,6 +219,63 @@ static void test_corrupt_and_invalid(const char *directory)
     unlink(path);
 }
 
+static void test_delta_draft(const char *directory)
+{
+    char file[PATH_MAX], pattern[PATH_MAX], sidecar[PATH_MAX];
+    test_path_join(file, sizeof(file), directory, "large.txt");
+    test_path_join(pattern, sizeof(pattern), directory, "draft-XXXXXX");
+    const size_t length = 1024 * 1024;
+    char *source = malloc(length);
+    assert(source);
+    memset(source, 'a', length);
+    test_write_file(file, source, length);
+    struct editor_session session = { .path = file };
+    assert(editor_file_state_get(file, &session.base));
+    struct editor_text *text = editor_text_create();
+    assert(text && editor_text_take(text, source, length));
+    assert(editor_text_replace(text, 43, 2, "word", 4));
+    struct editor_journal *draft = editor_journal_delta_draft(
+        pattern, &session, text, (struct editor_encoding_info){0}, true);
+    assert(draft && !editor_journal_backup_failed(draft));
+    assert(editor_journal_edit(draft, 0, 0, ">", 1));
+    /* The background reader can finish after a reload or tab destruction. */
+    assert(editor_text_set(text, "reloaded", 8));
+    editor_text_destroy(text);
+    editor_journal_destroy(draft, false);
+    struct editor_file_state st;
+    assert(editor_file_state_get(pattern, &st) && st.size < 1024);
+    draft = editor_journal_claim(pattern);
+    assert(draft);
+    int n = snprintf(sidecar, sizeof(sidecar), "%s.base", pattern);
+    assert(n > 0 && (size_t)n < sizeof(sidecar));
+    size_t size = 0;
+    char *backup = editor_file_read(sidecar, &size);
+    assert(backup && size == length + 8);
+    struct editor_recovery r = {0};
+    for (int complete = 0; complete < 2; ++complete) {
+        test_write_file(sidecar, backup, complete ? size : 1024);
+        assert(editor_journal_replay(pattern, &r) == EDITOR_JOURNAL_OK);
+        assert(r.checkpoint && !r.detached && !r.truncated && r.edits == 2);
+        assert(r.length == length + 3 && r.text[0] == '>' && !memcmp(r.text + 44, "word", 4));
+        assert(r.text[r.length - 1] == 'a' && r.base_text_hash == editor_file_hash(backup, length));
+        editor_recovery_destroy(&r);
+    }
+
+    test_write_string(file, "new disk contents");
+    assert(editor_journal_replay(pattern, &r) == EDITOR_JOURNAL_OK);
+    assert(r.detached && r.length == length + 3 && r.text[0] == '>');
+    editor_recovery_destroy(&r);
+    backup[0] ^= 1;
+    test_write_file(sidecar, backup, size);
+    free(backup);
+    assert(editor_journal_replay(pattern, &r) == EDITOR_JOURNAL_BASE_CHANGED);
+    assert(!r.text);
+    editor_recovery_destroy(&r);
+    editor_journal_destroy(draft, true);
+    assert(access(sidecar, F_OK) != 0 && access(pattern, F_OK) != 0);
+    unlink(file);
+}
+
 static void test_draft(const char *directory)
 {
     char file[PATH_MAX], pattern[PATH_MAX];
@@ -277,6 +335,7 @@ int main(void)
 {
     char directory[PATH_MAX];
     test_temp_dir_create(directory, sizeof(directory), "editor-journal");
+    test_delta_draft(directory);
     test_draft(directory);
     test_untitled(directory);
     test_base_file(directory);

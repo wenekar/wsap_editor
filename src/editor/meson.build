@@ -5,6 +5,7 @@ editor_src = files(
     'encoding.c',
     'file.c',
     'journal.c',
+    'journal/backup.c',
     'largefile.c',
     'multicursor.c',
     'position.c',
