@@ -462,8 +462,9 @@ bool wsap_edit_try_wrap(struct wsap_cursors *cursors, struct editor_document *do
 bool wsap_edit_wrap_selections(struct wsap_cursor *items, size_t count,
                                struct editor_document *doc, char open, char close);
 
-/* Replaces each selection with len bytes from utf8 and collapses the cursors
- * after the inserted text. A multi-cursor edit uses one revision and undo step.
+/* Clamps each endpoint down to a UTF-8 boundary in the document, replaces
+ * each selection with len bytes from utf8, and collapses the cursors after
+ * the inserted text. A multi-cursor edit uses one revision and undo step.
  * Pass NULL for utf8 only when len is zero. Returns false on failure and
  * preserves the original cursor set if the document rejects the edit. */
 bool wsap_edit_insert(struct wsap_cursors *cursors,

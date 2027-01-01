@@ -462,17 +462,36 @@ static void test_multicursor_select_and_edit(void)
     editor_document_destroy(doc);
 }
 
-static void test_insert_rejected_batch_preserves_cursors(void)
+static void test_rejected_insert_preserves_cursors(void)
 {
     struct wsap_cursors cs;
     assert(wsap_cursors_init(&cs));
-    struct editor_document *doc = doc_with("abc");
+    struct editor_document *doc = doc_with("a\xe4\xb8\xad" "b");
+    wsap_cursors_set(&cs, UINT64_MAX, 2);
+    cs.items[0].preferred_col = 7;
+    cs.items[0].has_preferred_col = true;
+    uint64_t rev = editor_document_revision(doc);
+    /* Rejection must leave both endpoints intact, even when both need clamping. */
+    assert(!wsap_edit_insert(&cs, doc, "x", SIZE_MAX));
+    assert(cs.count == 1 && cs.primary == 0);
+    assert(cs.items[0].anchor == UINT64_MAX && cs.items[0].head == 2);
+    assert(cs.items[0].has_preferred_col && cs.items[0].preferred_col == 7);
+    assert(editor_document_revision(doc) == rev);
+    assert_doc_eq(doc, "a\xe4\xb8\xad" "b");
+    assert(wsap_edit_insert(&cs, doc, "x", 1));
+    assert_doc_eq(doc, "ax");
+    assert(cs.items[0].anchor == 2 && cs.items[0].head == 2 && !cs.items[0].has_preferred_col);
+    assert(editor_document_undo(doc, NULL));
+    assert_doc_eq(doc, "a\xe4\xb8\xad" "b");
+    editor_document_destroy(doc);
+
+    doc = doc_with("abc");
     cs.items[0] = (struct wsap_cursor){2, 2, 7, true};
     cs.items[1] = (struct wsap_cursor){0, 0, 8, true};
     cs.items[2] = (struct wsap_cursor){2, 2, 9, true};
     cs.count = 3;
     cs.primary = 2;
-    uint64_t rev = editor_document_revision(doc);
+    rev = editor_document_revision(doc);
     /* This length cannot fit in the undo record, even before copying bytes. */
     assert(!wsap_edit_insert(&cs, doc, "x", SIZE_MAX));
     assert_doc_eq(doc, "abc");
@@ -1757,7 +1776,7 @@ int main(void)
     test_word_and_enclosing_bracket();
     test_skip_match();
     test_multicursor_select_and_edit();
-    test_insert_rejected_batch_preserves_cursors();
+    test_rejected_insert_preserves_cursors();
     test_insert_batches_and_read_only();
     test_line_edits_comments_and_kill_ring();
     test_delete_word_overlaps();

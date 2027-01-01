@@ -551,6 +551,14 @@ static bool cursor_follows(struct wsap_cursor a, struct wsap_cursor b)
     return next > last || (next == last && (!wsap_cursor_empty(a) || !wsap_cursor_empty(b)));
 }
 
+static struct wsap_cursor clamp_cursor(const struct editor_text *text, struct wsap_cursor cur)
+{
+    bool empty = wsap_cursor_empty(cur);
+    cur.head = text_clamp_utf8(text, cur.head);
+    cur.anchor = empty ? cur.head : text_clamp_utf8(text, cur.anchor);
+    return cur;
+}
+
 /* A pending edit borrows its input until clamping or sorting requires a copy.
  * In-place normalization cannot fail. Both callers supply a nonempty set. */
 static bool normalize_items(struct wsap_cursor_snapshot *set,
@@ -560,11 +568,7 @@ static bool normalize_items(struct wsap_cursor_snapshot *set,
     bool sorted = true;
     for (size_t i = 0; i < set->count; ++i) {
         struct wsap_cursor cur = set->items[i];
-        if (text) {
-            bool empty = wsap_cursor_empty(cur);
-            cur.head = text_clamp_utf8(text, cur.head);
-            cur.anchor = empty ? cur.head : text_clamp_utf8(text, cur.anchor);
-        }
+        if (text) cur = clamp_cursor(text, cur);
         if (i && !cursor_follows(set->items[i - 1], cur)) sorted = false;
         if (borrowed && (!sorted || cur.head != set->items[i].head ||
                          cur.anchor != set->items[i].anchor)) {
@@ -1843,13 +1847,9 @@ bool wsap_edit_insert(struct wsap_cursors *cursors,
     if (cursors->count > 1) return insert_many(cursors, doc, utf8, len);
     /* Keep consecutive single-cursor keystrokes in the same typing undo group. */
     if (cursors->count) {
-        const struct editor_text *text = editor_document_text(doc);
-        struct wsap_cursor *cur = &cursors->items[0];
-        bool empty = wsap_cursor_empty(*cur);
-        cur->head = text_clamp_utf8(text, cur->head);
-        cur->anchor = empty ? cur->head : text_clamp_utf8(text, cur->anchor);
-        uint64_t start = wsap_cursor_start(*cur);
-        uint64_t end = wsap_cursor_end(*cur);
+        struct wsap_cursor cur = clamp_cursor(editor_document_text(doc), cursors->items[0]);
+        uint64_t start = wsap_cursor_start(cur);
+        uint64_t end = wsap_cursor_end(cur);
         if (!apply_cursor_replace(cursors, doc, 0, start, end, utf8, len,
                                   start + len, start + len)) return false;
     }
