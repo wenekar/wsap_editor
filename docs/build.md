@@ -45,6 +45,21 @@ Building on Linux also requires font and desktop backend development libraries (
 
 Meson reports detected features during setup. `-Denabled_renderers` accepts a comma-separated list from `auto`, `cpu`, `metal`, and `vulkan`. Use `auto` on its own. The default `auto` selects Metal on macOS and probes for Vulkan on Linux and Windows. All builds include the CPU renderer. Pass `-Denabled_renderers=cpu` for a CPU-only build.
 
+## Context menu tests
+
+Run `meson test -C build ui_context_menu_test ui_native_popup_test --print-errorlogs` on Linux.
+Each test starts a private headless Sway compositor. Meson reports a skip if a runtime tool
+is missing. The inline test can also run directly with `WSAP_TEST_LIVE_WINDOW=1` on Wayland.
+
+| Test | Prerequisites | Check |
+|---|---|---|
+| `ui_context_menu_test` | Linux, Wayland, Sway | Menu labels and order on the main surface without a pointer serial |
+| `ui_native_popup_test` | Linux, Python 3, Sway, grim, Wayland client and scanner, CPU renderer | A right-click opens an `xdg_popup`. The shadow fades into the editor. Select All closes the popup and highlights both lines. |
+| `ui_native_popup_test` | Windows, Python 3, interactive desktop at 100% scale, `WSAP_TEST_LIVE_WINDOW=1` | A separate layered window opens. The same shadow and selection checks run on desktop pixels. |
+
+On Windows, keep the editor unobscured during the test. The test sends pointer messages
+only to the editor and its popup and leaves the desktop cursor in place.
+
 ## Launch options and environment
 
 ```sh

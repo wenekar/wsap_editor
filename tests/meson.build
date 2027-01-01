@@ -125,6 +125,13 @@ ui_test_src = files(
     'ui/viewer_scale_test.c',
 )
 
+test_wayland = system == 'linux'
+if test_wayland and yasl_dep.type_name() == 'internal'
+    test_wayland = subproject('yasl').get_variable('has_wayland', true)
+endif
+if test_wayland
+    ui_test_src += files('ui/context_menu_test.c')
+endif
 if system == 'darwin'
     ui_test_src += files('ui/menu_macos_test.m')
 endif
@@ -141,9 +148,18 @@ endif
 
 foreach source : ui_test_src
     name = 'ui_' + fs.stem(source)
-    test(name, executable(name, source,
-                          link_with: [ui_lib, ide_lib, terminal_lib, editor_lib],
-                          include_directories: inc,
-                          c_args: test_support_args,
-                          dependencies: ui_deps))
+    binary = executable(name, source,
+                        link_with: [ui_lib, ide_lib, terminal_lib, editor_lib],
+                        include_directories: inc,
+                        c_args: test_support_args,
+                        dependencies: ui_deps)
+    if name == 'ui_context_menu_test'
+        inline_menu_test = binary
+    else
+        test(name, binary)
+    endif
 endforeach
+
+if test_wayland or system == 'windows'
+    subdir('popup')
+endif

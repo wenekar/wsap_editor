@@ -16,11 +16,9 @@
 
 #include <wui_tk/dpi.h>
 #include <wui_tk/font.h>
-#include <wui_tk/host_yasl.h>
 #include <wui_tk/scene.h>
 #include <wui_tk/view.h>
 #include <wui_tk/widgets.h>
-#include <yasl/yasl.h>
 
 #include "editor/annotations.h"
 #include "editor/syntax.h"
@@ -3185,109 +3183,6 @@ static void test_panel_null_and_bounds_guards(void)
     wsap_ide_destroy(&ide);
 }
 
-static void test_editor_context_menu_wayland(const char *root)
-{
-    const char *wl = getenv("WAYLAND_DISPLAY");
-    const char *live = getenv("WSAP_TEST_LIVE_WINDOW");
-    if (!wl || !wl[0] || !live || strcmp(live, "1") != 0) {
-        printf("ui_panels_test: skipped live editor context menu check "
-               "(set WAYLAND_DISPLAY and WSAP_TEST_LIVE_WINDOW=1)\n");
-        return;
-    }
-
-    char repo[512];
-    test_path_join(repo, sizeof(repo), root, "ctx_repo");
-    assert(mkdir(repo, 0755) == 0);
-    char md_path[1024];
-    test_path_join(md_path, sizeof(md_path), repo, "notes.md");
-    test_write_string(md_path, "# Title\n\nBody text.\n");
-    char cmd[2048];
-    int n = snprintf(cmd, sizeof(cmd),
-                     "git -C '%s' init -b main >/dev/null && "
-                     "git -C '%s' add notes.md && "
-                     "GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.com "
-                     "GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.com "
-                     "git -C '%s' commit -m init >/dev/null",
-                     repo, repo, repo);
-    assert(n > 0 && (size_t)n < sizeof(cmd));
-    assert(system(cmd) == 0);
-
-    yasl_loop *loop = yasl_loop_create();
-    assert(loop != NULL);
-    wui_tk_font_session *fonts = NULL;
-    assert(wui_tk_font_new_session(&fonts) == WUI_TK_OK);
-    wui_tk_yasl_config cfg = { .size = { 960, 640 }, .font_size = 12 };
-    wui_tk_yasl_host host;
-    wui_tk_yasl_host_init(&host, loop, &cfg, NULL);
-    wui_tk_yasl_host_set_fonts(&host, fonts);
-
-    wsap_ide ide;
-    assert(wsap_ide_init(&ide, false));
-    ide.loop = loop;
-    ide.host = &host;
-    ide.fonts = fonts;
-    ide.settings.lsp_enabled = false;
-    wsap_ide_build_ui(&ide);
-
-    wui_tk_yasl_window *win = wui_tk_yasl_window_open(&host, &(wui_tk_yasl_open_spec){
-        .title = "ctx-menu-test",
-        .size = { 960, 640 },
-        .windowed = true,
-        .client_decorations = true,
-    });
-    assert(win != NULL);
-    ide.window = win;
-    assert(wui_tk_yasl_ui_mount(win, &(wui_tk_yasl_ui_spec){
-        .name = "wsap_editor_ctx_test",
-        .root = ide.ui_root,
-        .content = &ide,
-        .ui_font_size = 12,
-    }));
-    wsap_ide_apply_theme(&ide, ide.settings.theme_name);
-    wsap_ide_open_folder(&ide, repo);
-    assert(wsap_ide_open_file(&ide, md_path, 1, 1) != NULL);
-
-    wui_tk_surface *surf = wui_tk_yasl_ui_surface(win);
-    assert(surf != NULL);
-    wui_tk_surface_resize(surf, (wui_tk_vec2i){ 960, 640 });
-    wui_tk_surface_prepare(surf);
-    wsap_panels_open_editor_context_menu(&ide, (wui_tk_vec2i){ 120, 120 });
-    assert(wui_tk_yasl_menu_is_open(win));
-    wui_tk_surface_prepare(surf);
-
-    wui_tk_scene scene = {0};
-    assert(wui_tk_surface_build_scene(surf, &scene) == WUI_TK_OK);
-    static const char *const expected[] = {
-        "Cut", "Copy", "Paste", "Select All",
-        "Go to Definition", "References", "Rename", "Code Actions",
-        "Format Document", "Toggle Comment", "Toggle Breakpoint",
-        "Edit Breakpoint Condition", "Edit Log Breakpoint",
-        "Toggle Fold", "Toggle Inline Blame",
-        "Open Line Commit", "Show File History", "Copy File Location",
-        "Open Preview",
-    };
-    const size_t n_expected = sizeof(expected) / sizeof(expected[0]);
-    size_t matched = 0u;
-    for (uint32_t i = 0u; i < scene.op_count && matched < n_expected; i++) {
-        const wui_tk_scene_op *op = &scene.ops[i];
-        if (op->kind != WUI_TK_OP_TEXT_RUN) continue;
-        wui_tk_str txt = wui_tk_scene_op_text(&scene, op);
-        const char *want = expected[matched];
-        if (txt.data && txt.len == strlen(want) && memcmp(txt.data, want, txt.len) == 0) {
-            matched++;
-        }
-    }
-    wui_tk_scene_destroy(&scene);
-    assert(matched == n_expected);
-    wui_tk_yasl_menu_close(win);
-
-    wui_tk_yasl_host_destroy(&host);
-    ide.window = NULL;
-    wsap_ide_destroy(&ide);
-    wui_tk_font_done_session(fonts);
-    yasl_loop_destroy(loop);
-}
-
 int main(void)
 {
     char root[512];
@@ -3337,7 +3232,6 @@ int main(void)
     test_concurrent_ides_panel_state_isolation();
     test_pytest_panel(root);
     test_project_config_lifetime(root);
-    test_editor_context_menu_wayland(root);
 
     test_temp_dir_remove(root);
     printf("ui_panels_test: PASS\n");

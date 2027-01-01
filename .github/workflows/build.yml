@@ -25,7 +25,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential ninja-build pkg-config python3 python3-pip cmake \
-            git glslc zip unzip libarchive-dev libgit2-dev libpcre2-dev \
+            git glslc zip unzip sway grim libarchive-dev libgit2-dev libpcre2-dev \
             libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev \
             libx11-dev libxi-dev libxext-dev libxrandr-dev \
             libdbus-1-dev libegl-dev libvulkan-dev libicu-dev \
