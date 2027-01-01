@@ -17,14 +17,19 @@ void wsap_win_socket_close(HANDLE socket);
 bool wsap_win_launch(struct wsap_process *child, const struct wsap_spawn *spec,
                      HANDLE stdio[3], HPCON console, wchar_t *command);
 
+/* Returns the UTF-16 units used by cmd.exe, switches and quotes for a
+ * nonempty command. Excludes the command and NUL. Returns zero on failure. */
+size_t wsap_win_shell_overhead(void);
+
 /* Builds a writable command line for the system cmd.exe. A nonempty command
  * must already be escaped for cmd.exe. NULL or empty starts an interactive
- * shell. The caller frees the result. Returns NULL on failure. */
+ * shell. The caller frees the result. Returns NULL on failure and sets
+ * errno to E2BIG if the line exceeds 32,767 UTF-16 units including NUL. */
 wchar_t *wsap_win_shell_line(const char *command);
 
 /* Starts a nonempty, pre-escaped batch command with spec's pipes and
- * environment. Does not support spec->interrupt_event: with it set, returns
- * false and sets errno to EINVAL. Returns true if the caller owns a running child. */
+ * environment. Returns false with EINVAL and leaves child untouched if
+ * spec->interrupt_event is set. On success the caller owns a running child. */
 bool wsap_win_start_cmd(struct wsap_process *child, const struct wsap_spawn *spec,
                         const char *command);
 

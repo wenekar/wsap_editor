@@ -241,22 +241,35 @@ bool wsap_process_start(struct wsap_process *child, const struct wsap_spawn *spe
     return start_with_line(child, spec, NULL);
 }
 
+/* /E:ON enables the percent escape used for batch arguments. /V:OFF
+ * keeps exclamation marks literal regardless of the user's defaults. */
+static const wchar_t shell_suffix[] = L"\\cmd.exe\" /D /E:ON /V:OFF /S /C \"";
+
+static size_t shell_wrapper_units(wchar_t system[MAX_PATH])
+{
+    UINT n = GetSystemDirectoryW(system, MAX_PATH);
+    if (!n || n >= MAX_PATH) {
+        errno = ENOENT;
+        return 0;
+    }
+    /* Count the opening and closing quotes around the complete line. */
+    return n + (ARRAYSIZE(shell_suffix) - 1) + 2;
+}
+
+size_t wsap_win_shell_overhead(void)
+{
+    wchar_t system[MAX_PATH];
+    return shell_wrapper_units(system);
+}
+
 wchar_t *wsap_win_shell_line(const char *command)
 {
     wchar_t system[MAX_PATH];
-    UINT n = GetSystemDirectoryW(system, ARRAYSIZE(system));
-    if (!n || n >= ARRAYSIZE(system)) {
-        errno = ENOENT;
-        return NULL;
-    }
+    size_t overhead = shell_wrapper_units(system);
+    if (!overhead) return NULL;
     bool interactive = !command || !*command;
     wchar_t *cmd = interactive ? NULL : wsap_wide(command);
     if (!interactive && !cmd) return NULL;
-
-    /* /E:ON enables the percent escape used for batch arguments. /V:OFF
-     * keeps exclamation marks literal regardless of the user's defaults. */
-    const wchar_t suffix[] = L"\\cmd.exe\" /D /E:ON /V:OFF /S /C \"";
-    size_t overhead = n + ARRAYSIZE(suffix) + 1;
     size_t length = cmd ? wcslen(cmd) : 0;
     /* CreateProcessW's 32,767-unit command-line limit includes the terminating NUL. */
     if (overhead >= 32767u || length >= 32767u - overhead) {
@@ -268,7 +281,7 @@ wchar_t *wsap_win_shell_line(const char *command)
     wchar_t *line = malloc(capacity * sizeof(*line));
     if (line) {
         int written = cmd
-            ? swprintf(line, capacity, L"\"%ls%ls%ls\"", system, suffix, cmd)
+            ? swprintf(line, capacity, L"\"%ls%ls%ls\"", system, shell_suffix, cmd)
             : swprintf(line, capacity, L"\"%ls\\cmd.exe\" /D", system);
         if (written < 0 || (size_t)written >= capacity) {
             free(line);

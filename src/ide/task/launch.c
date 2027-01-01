@@ -6,6 +6,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include "platform/win32/child.h"
 #include "platform/win32/utf.h"
 #endif
 
@@ -423,13 +424,8 @@ bool wsap_task_win_resolve_with_probe(const char *command, const char *cwd,
 size_t wsap_task_win_cmd_max_units(void)
 {
 #ifdef _WIN32
-    wchar_t system[MAX_PATH];
-    UINT n = GetSystemDirectoryW(system, ARRAYSIZE(system));
-    if (!n || n >= ARRAYSIZE(system)) return 0u;
-    /* Account for the system path, switches, and quotes in wsap_win_shell_line. */
-    size_t overhead = (size_t)n + (sizeof("\\cmd.exe") - 1u) +
-                      (sizeof(" /D /E:ON /V:OFF /S /C ") - 1u) + 4u;
-    if (overhead >= (size_t)WSAP_TASK_MAX_SHELL_LINE) return 0u;
+    size_t overhead = wsap_win_shell_overhead();
+    if (!overhead || overhead >= WSAP_TASK_MAX_SHELL_LINE) return 0u;
     return (size_t)WSAP_TASK_MAX_SHELL_LINE - overhead;
 #else
     return 0u;
