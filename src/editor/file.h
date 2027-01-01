@@ -34,10 +34,10 @@ char *editor_file_read_state(const char *path, size_t *length, struct editor_fil
 char *editor_file_read_limited(const char *path, size_t limit, size_t *length,
                                struct editor_file_state *state);
 
-/* Fingerprints the directory entry for a confirmation prompt, including
- * its change time. A symbolic link describes the link itself. Returns false
- * with errno set for missing entries, directories or unsupported file types. */
-bool editor_file_entry_stamp(const char *path, uint64_t *stamp);
+/* Fingerprints a regular file or a symlink without following the link.
+ * Set review for a destructive operation. On Windows this may need to
+ * read the contents. Returns false with errno set if verification fails. */
+bool editor_file_entry_stamp(const char *path, bool review, uint64_t *stamp);
 
 /* Reads the state of the file. Returns false with errno set when the file is
  * missing or is not a regular file. */
@@ -65,7 +65,5 @@ bool editor_file_save_checked(const char *path, const char *bytes, size_t length
 
 /* Hashes the bytes. The journal uses the hash to identify the base text. */
 uint64_t editor_file_hash(const char *bytes, size_t length);
-/* Extends a prior editor_file_hash over the next contiguous bytes. */
-uint64_t editor_file_hash_extend(uint64_t hash, const char *bytes, size_t length);
 
 #endif

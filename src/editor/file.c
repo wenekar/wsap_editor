@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 
+#include "platform/bytes.h"
 #include "platform/fd_io.h"
 #include "platform/file_time.h"
 #include "editor/file.h"
@@ -20,19 +21,10 @@
 
 uint64_t editor_file_hash(const char *bytes, size_t length)
 {
-    return editor_file_hash_extend(UINT64_C(0xCBF29CE484222325), bytes, length);
+    return wsap_fnv1a_extend(UINT64_C(0xCBF29CE484222325), bytes, length);
 }
 
-uint64_t editor_file_hash_extend(uint64_t hash, const char *bytes, size_t length)
-{
-    for (size_t i = 0; i < length; i++) {
-        hash ^= (unsigned char)bytes[i];
-        hash *= 0x100000001B3ull;
-    }
-    return hash;
-}
-
-bool editor_file_entry_stamp(const char *path, uint64_t *stamp)
+bool editor_file_entry_stamp(const char *path, bool review, uint64_t *stamp)
 {
     struct stat st;
     if (!path || !stamp) {
@@ -44,9 +36,11 @@ bool editor_file_entry_stamp(const char *path, uint64_t *stamp)
         errno = EINVAL;
         return false;
     }
+    uint64_t version = (uint64_t)wsap_stat_ctime_ns(&st);
+    if (review && !wsap_file_review_stamp(path, &st, &version)) return false;
     const uint64_t fields[] = {
         (uint64_t)st.st_dev, (uint64_t)st.st_ino, (uint64_t)st.st_mode,
-        (uint64_t)st.st_size, (uint64_t)wsap_stat_mtime_ns(&st), (uint64_t)wsap_stat_ctime_ns(&st),
+        (uint64_t)st.st_size, (uint64_t)wsap_stat_mtime_ns(&st), version,
     };
     *stamp = editor_file_hash((const char *)fields, sizeof(fields));
     return true;

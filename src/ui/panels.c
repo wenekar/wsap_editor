@@ -4103,7 +4103,7 @@ static bool git_discard_version(wsap_ide *ide, const git_discard_target *target,
     if (!*path || strcmp(path, target->path) ||
         !git_path_in_section(ide, target->rel, target->untracked ? 2 : 1)) return false;
     *stamp = 0;
-    if (!editor_file_entry_stamp(path, stamp) && (target->untracked || errno != ENOENT))
+    if (!editor_file_entry_stamp(path, true, stamp) && (target->untracked || errno != ENOENT))
         return false;
     return git_patch_version(ide, target->rel, false, version);
 }

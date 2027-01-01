@@ -12,6 +12,16 @@
 #endif
 #endif
 
+/* Extends a 64-bit FNV-1a fingerprint over length bytes. */
+static inline uint64_t wsap_fnv1a_extend(uint64_t hash, const char *bytes, size_t length)
+{
+    for (size_t i = 0; i < length; i++) {
+        hash ^= (unsigned char)bytes[i];
+        hash *= 0x100000001B3ull;
+    }
+    return hash;
+}
+
 /* Returns the first candidate byte in a bounded slice, or NULL. OR with
  * 0x20 matches both ASCII cases only when the target is a letter. */
 static inline const char *wsap_find_first_byte(const char *p, size_t n,

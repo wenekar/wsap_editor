@@ -10,6 +10,7 @@
 
 #include "editor/file.h"
 #include "editor/text.h"
+#include "platform/bytes.h"
 #include "platform/fd_io.h"
 
 struct editor_backup {
@@ -46,7 +47,7 @@ static bool write_original(struct editor_backup *backup)
         size_t n = backup->length - pos;
         if (n > 65536) n = 65536;
         const char *bytes = backup->bytes + pos;
-        hash = editor_file_hash_extend(hash, bytes, n);
+        hash = wsap_fnv1a_extend(hash, bytes, n);
         if (!wsap_fd_write_all(backup->fd, bytes, n)) return false;
         pos += n;
     }

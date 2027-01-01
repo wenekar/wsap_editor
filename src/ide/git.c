@@ -1091,13 +1091,14 @@ wsap_git_err wsap_git_compare_text(struct wsap_diff_file *file)
     return WSAP_GIT_OK;
 }
 
-static bool hash_file_state(uint64_t *hash, const char *dir, const char *name, bool missing_ok)
+static bool hash_file_state(uint64_t *hash, const char *dir, const char *name,
+                            bool missing_ok, bool review)
 {
     strbuf path = {0};
     uint64_t stamp = 0;
     bool ok = sb_append_str(&path, dir) && sb_append_str(&path, "/") &&
               sb_append_str(&path, name) &&
-              (editor_file_entry_stamp(path.data, &stamp) || (missing_ok && errno == ENOENT));
+              (editor_file_entry_stamp(path.data, review, &stamp) || (missing_ok && errno == ENOENT));
     *hash = (*hash ^ stamp) * UINT64_C(1099511628211);
     sb_free(&path);
     return ok;
@@ -1109,8 +1110,8 @@ uint64_t wsap_git_change_stamp(wsap_git *repo, const char *path)
     char head[65] = {0};
     wsap_git_head_id(repo, head);
     uint64_t hash = editor_file_hash(head, sizeof(head));
-    hash_file_state(&hash, repo->workdir, path, true);
-    hash_file_state(&hash, git_repository_path(repo->repo), "index", true);
+    hash_file_state(&hash, repo->workdir, path, true, false);
+    hash_file_state(&hash, git_repository_path(repo->repo), "index", true, false);
     return hash;
 }
 
@@ -1639,7 +1640,8 @@ wsap_git_err wsap_git_list_changes(wsap_git *repo, bool untracked, struct wsap_g
         out->version ^= editor_file_hash((const char *)delta->old_file.id.id,
                                          sizeof(delta->old_file.id.id));
         out->version ^= ((uint64_t)delta->old_file.mode << 32) | delta->new_file.mode;
-        if (!hash_file_state(&out->version, repo->workdir, rel, delta->status == GIT_DELTA_DELETED)) {
+        if (!hash_file_state(&out->version, repo->workdir, rel,
+                             delta->status == GIT_DELTA_DELETED, true)) {
             err = WSAP_GIT_ERR_IO;
             break;
         }

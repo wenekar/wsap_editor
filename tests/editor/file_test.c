@@ -345,6 +345,37 @@ static void test_external_change(const char *directory)
     unlink(path);
 }
 
+static void test_review_stamp(const char *directory)
+{
+    char path[PATH_MAX];
+    test_path_join(path, sizeof(path), directory, "review.bin");
+    static char data[65537];
+    uint64_t previous = 0;
+    for (int i = 0; i < 2; ++i) {
+        data[sizeof(data) - 1] = (char)i;
+        test_write_file(path, data, sizeof(data));
+#ifdef _WIN32
+        /* Reproduce a same-tick overwrite independently of machine speed. */
+        int fd = open(path, O_WRONLY);
+        FILE_BASIC_INFO times = {0};
+        times.LastWriteTime.QuadPart = times.ChangeTime.QuadPart = INT64_C(132444736000000000);
+        assert(fd >= 0 && SetFileInformationByHandle((HANDLE)_get_osfhandle(fd), FileBasicInfo,
+                                                     &times, sizeof(times)));
+        assert(close(fd) == 0);
+#else
+        const struct timespec times[2] = {{1600000000, 0}, {1600000000, 0}};
+        assert(test_set_times(path, times) == 0);
+#endif
+        uint64_t stamp, repeat;
+        assert(editor_file_entry_stamp(path, true, &stamp));
+        assert(editor_file_entry_stamp(path, true, &repeat) && repeat == stamp);
+        assert(!i || stamp != previous);
+        previous = stamp;
+    }
+    assert(unlink(path) == 0);
+    assert(!editor_file_entry_stamp(path, true, &previous) && errno == ENOENT);
+}
+
 static void test_hash(void)
 {
     assert(editor_file_hash("", 0) == editor_file_hash(NULL, 0));
@@ -371,6 +402,7 @@ int main(void)
 #endif
     test_missing_file(directory);
     test_external_change(directory);
+    test_review_stamp(directory);
     test_hash();
     test_temp_dir_remove(directory);
     printf("PASS: editor file tests\n");

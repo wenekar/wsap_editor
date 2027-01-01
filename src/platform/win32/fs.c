@@ -1,4 +1,6 @@
 #include "platform/win32/utf.h"
+#include "platform/bytes.h"
+#include "platform/file_time.h"
 
 #include <windows.h>
 #include <winioctl.h>
@@ -123,6 +125,67 @@ static int stat_handle(HANDLE file, struct wsap_stat *st, bool link)
         .st_ctim = timestamp(times.ChangeTime.QuadPart),
     };
     return 0;
+}
+
+static bool same_entry(HANDLE file, const struct wsap_stat *expected)
+{
+    struct wsap_stat st;
+    if (stat_handle(file, &st, true)) return false;
+    if (st.st_dev == expected->st_dev && st.st_ino == expected->st_ino &&
+        st.st_mode == expected->st_mode && st.st_size == expected->st_size &&
+        wsap_stat_mtime_ns(&st) == wsap_stat_mtime_ns(expected) &&
+        wsap_stat_ctime_ns(&st) == wsap_stat_ctime_ns(expected)) return true;
+    errno = ESTALE;
+    return false;
+}
+
+static bool read_revision(HANDLE file, const struct wsap_stat *st, uint64_t *stamp)
+{
+    if (!same_entry(file, st)) return false;
+    /* Several writes can share a single Windows clock tick. Some NTFS volumes
+     * return a valid record with a zero USN when the journal is inactive. */
+    union {
+        USN_RECORD_V2 v2;
+        USN_RECORD_V3 v3;
+        unsigned char bytes[1024];
+    } record;
+    DWORD length;
+    if (DeviceIoControl(file, FSCTL_READ_FILE_USN_DATA, NULL, 0, &record, sizeof(record),
+                        &length, NULL) && length >= sizeof(USN_RECORD_V2)) {
+        USN usn = record.v2.MajorVersion == 2 ? record.v2.Usn :
+                  record.v2.MajorVersion == 3 && length >= sizeof(USN_RECORD_V3) ? record.v3.Usn : 0;
+        if (usn > 0) {
+            *stamp = wsap_fnv1a_extend(*stamp, (const char *)&usn, sizeof(usn));
+            return true;
+        }
+    }
+
+    char bytes[32768];
+    int64_t left = st->st_size;
+    while (left > 0) {
+        DWORD count = left > (int64_t)sizeof(bytes) ? (DWORD)sizeof(bytes) : (DWORD)left;
+        if (!ReadFile(file, bytes, count, &length, NULL)) {
+            wsap_file_error(GetLastError());
+            return false;
+        }
+        if (!length) {
+            errno = ESTALE;
+            return false;
+        }
+        *stamp = wsap_fnv1a_extend(*stamp, bytes, length);
+        left -= length;
+    }
+    return same_entry(file, st);
+}
+
+bool wsap_win_file_revision(const char *path, const struct wsap_stat *st, uint64_t *stamp)
+{
+    HANDLE file = file_handle(path, GENERIC_READ, OPEN_EXISTING,
+                              FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    bool ok = read_revision(file, st, stamp);
+    CloseHandle(file);
+    return ok;
 }
 
 static int stat_path(const char *path, struct wsap_stat *st, bool link)

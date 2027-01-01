@@ -51,7 +51,8 @@ typedef struct file_identity {
 typedef struct copied_file {
     char *path;
     file_identity id;
-    int64_t mtime, ctime;
+    int64_t mtime;
+    uint64_t version;
     int64_t size;
     size_t children;
 } copied_file;
@@ -372,12 +373,14 @@ static bool remember_copy(copy_list *list, const char *path, size_t children)
         list->cap = cap;
     }
     struct stat st;
-    if (lstat(path, &st) != 0) return false;
+    uint64_t version = 0;
+    if (lstat(path, &st) != 0 ||
+        (list->review && !wsap_file_review_stamp(path, &st, &version))) return false;
     char *name = dup_str(path);
     if (!name) return false;
     list->items[list->count++] = (copied_file){
         .path = name, .id = file_id(&st),
-        .mtime = wsap_stat_mtime_ns(&st), .ctime = wsap_stat_ctime_ns(&st),
+        .mtime = wsap_stat_mtime_ns(&st), .version = version,
         .size = st.st_size, .children = children,
     };
     return true;
@@ -388,7 +391,9 @@ static bool copy_unchanged(const copied_file *file, bool review)
     struct stat st;
     if (lstat(file->path, &st) != 0 || !same_file(file->id, file_id(&st))) return false;
     /* A copy can move before Undo. A pending removal cannot change at all. */
-    if (review && wsap_stat_ctime_ns(&st) != file->ctime) return false;
+    uint64_t version;
+    if (review && (!wsap_file_review_stamp(file->path, &st, &version) || version != file->version))
+        return false;
     if (!S_ISDIR(st.st_mode))
         return st.st_size == file->size && wsap_stat_mtime_ns(&st) == file->mtime;
     /* Undoing a later operation can change the directory timestamp while
