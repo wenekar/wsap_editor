@@ -70,9 +70,6 @@ static bool has_status_path(const wsap_git_status_entry *entries, size_t count,
     return false;
 }
 
-#endif
-
-#ifdef WSAP_HAS_LIBGIT2
 /* Counts the hunks Git writes, to compare with the numbers of the model. */
 static size_t count_patch_hunks(wsap_git *repo, const char *path, bool staged)
 {
@@ -376,7 +373,6 @@ static void test_file_diff(const char *root)
     wsap_diff_clear(&diff);
     wsap_git_close(repo);
 }
-#endif
 
 static bool create_nonrepo_dir(const char *root, char *out, size_t cap)
 {
@@ -501,6 +497,7 @@ static void test_audit_edges(const char *root, wsap_git *repo)
     assert(wsap_git_add_worktree(repo, "edge-wt", wt_dir, NULL) == WSAP_GIT_OK);
     assert(wsap_git_remove_worktree(repo, "edge-wt", true) == WSAP_GIT_OK);
 }
+#endif
 
 int main(void)
 {
