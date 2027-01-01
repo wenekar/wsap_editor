@@ -258,7 +258,8 @@ wchar_t *wsap_win_shell_line(const char *command)
     const wchar_t suffix[] = L"\\cmd.exe\" /D /E:ON /V:OFF /S /C \"";
     size_t overhead = n + ARRAYSIZE(suffix) + 1;
     size_t length = cmd ? wcslen(cmd) : 0;
-    if (length >= 32768u - overhead) {
+    /* CreateProcessW's 32,767-unit command-line limit includes the terminating NUL. */
+    if (overhead >= 32767u || length >= 32767u - overhead) {
         free(cmd);
         errno = E2BIG;
         return NULL;
@@ -283,6 +284,10 @@ bool wsap_win_start_cmd(struct wsap_process *child, const struct wsap_spawn *spe
                         const char *command)
 {
     if (!child || !spec || !command || !*command) return false;
+    if (spec->interrupt_event) {
+        errno = EINVAL;
+        return false;
+    }
     wchar_t *line = wsap_win_shell_line(command);
     if (!line) return false;
     bool ok = start_with_line(child, spec, line);

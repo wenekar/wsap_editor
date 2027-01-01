@@ -23,7 +23,8 @@ bool wsap_win_launch(struct wsap_process *child, const struct wsap_spawn *spec,
 wchar_t *wsap_win_shell_line(const char *command);
 
 /* Starts a nonempty, pre-escaped batch command with spec's pipes and
- * environment. Returns true if the caller owns a running child. */
+ * environment. Does not support spec->interrupt_event: with it set, returns
+ * false and sets errno to EINVAL. Returns true if the caller owns a running child. */
 bool wsap_win_start_cmd(struct wsap_process *child, const struct wsap_spawn *spec,
                         const char *command);
 
