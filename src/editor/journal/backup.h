@@ -14,7 +14,7 @@ struct editor_backup;
 struct editor_backup *editor_backup_start(const char *journal, struct editor_text *text);
 /* Reports a failed write. NULL and an unfinished backup return false. */
 bool editor_backup_failed(const struct editor_backup *backup);
-/* Joins the worker and releases its resources. Cancel stops the copy at
+/* Waits for the copy to finish and releases its resources. Cancel stops it at
  * the next block and removes its file. NULL is allowed. */
 void editor_backup_finish(struct editor_backup *backup, bool cancel);
 /* Removes a completed or interrupted backup after claiming its journal. */
