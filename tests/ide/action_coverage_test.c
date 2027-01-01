@@ -36,7 +36,7 @@ int main(void)
     test_env_isolate(root);
 
     size_t act_count = wsap_action_count();
-    assert(act_count == 556u);
+    assert(act_count == 557u);
     const wsap_action_info *all = wsap_action_all();
     for (size_t i = 0u; i < act_count; i++) {
         assert(all[i].id > WSAP_ACT_NONE && all[i].id < WSAP_ACT_COUNT);

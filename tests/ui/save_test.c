@@ -17,7 +17,10 @@
 #include <git2.h>
 #endif
 
+#include <wui_tk/font.h>
 #include "editor/document.h"
+#include "editor/largefile.h"
+#include "editor/syntax.h"
 #include "ui/dispatch.h"
 #include "ui/dnd.h"
 #include "ui/git/blame.h"
@@ -338,6 +341,114 @@ static void wait_for_watch(wsap_ide *ide, wsap_tab *tab, uint64_t revision)
         nanosleep(&(struct timespec){0, 10000000}, NULL);
     }
     assert(0 && "missing filesystem event");
+}
+
+static void test_large_file_tab(const char *root)
+{
+    char dir[PATH_MAX], path[PATH_MAX];
+    test_path_join(dir, sizeof(dir), root, "size");
+    test_mkdir_p(dir);
+    test_path_join(path, sizeof(path), dir, "many.c");
+    FILE *fp = fopen(path, "wb");
+    assert(fp);
+    char block[8192];
+    memset(block, 'a', sizeof(block));
+    for (size_t i = 128; i <= sizeof(block); i += 128) {
+        block[i - 2] = '\r';
+        block[i - 1] = '\n';
+    }
+    for (uint64_t i = 0; i < EDITOR_LARGEFILE_THRESHOLD; i += sizeof(block))
+        assert(fwrite(block, 1, sizeof(block), fp) == sizeof(block));
+    assert(fputc('Z', fp) == 'Z');
+    assert(fclose(fp) == 0);
+
+    wsap_ide ide;
+    assert(wsap_ide_init(&ide, false));
+    ide.settings.lsp_enabled = false;
+    ide.settings.soft_wrap = true;
+    ide.settings.show_minimap = true;
+    wsap_ide_build_ui(&ide);
+    wsap_ide_open_folder(&ide, dir);
+    uint32_t last = (uint32_t)(EDITOR_LARGEFILE_THRESHOLD / 128);
+    wsap_tab *tab = wsap_ide_open_file(&ide, path, last + 1, 1);
+    assert(tab && tab->editor);
+    wsap_editor_view *view = tab->editor;
+    struct editor_document *doc = view->doc;
+    const struct editor_text *text = editor_document_text(doc);
+    assert(view->read_only && editor_document_read_only(doc));
+    assert(!view->soft_wrap && !view->show_minimap);
+    assert(!ide.blame_job && wsap_syntax_lang(view->syntax) == WSAP_LANG_PLAIN);
+    assert(!editor_text_original(text, NULL));
+    assert(editor_text_length(text) == EDITOR_LARGEFILE_THRESHOLD + 1);
+    assert(editor_text_line_count(text) == last + 1);
+    assert(editor_text_crlf_count(text) == last);
+    assert(wsap_cursors_primary_const(&view->cursors)->head == EDITOR_LARGEFILE_THRESHOLD);
+    struct editor_line row;
+    assert(editor_text_line(text, last, &row) && row.length == 1);
+    assert(row.start == EDITOR_LARGEFILE_THRESHOLD && row.end == row.start + 1);
+    assert(editor_text_line(text, last - 1, &row) && row.length == 126);
+    assert(row.end == EDITOR_LARGEFILE_THRESHOLD);
+    uint32_t line;
+    uint64_t col;
+    assert(editor_text_locate(text, row.end - 1, &line, &col) && line == last - 1 && col == 127);
+    wsap_ide_sync_settings(&ide);
+    assert(!view->soft_wrap && !view->show_minimap);
+    wsap_editor_view_insert_text(view, "Oops", 4);
+    assert(!editor_document_insert(doc, 0, "X", 1) && !editor_document_modified(doc));
+    assert(!editor_document_save(doc));
+
+    uint64_t rev = editor_document_revision(doc);
+    assert(truncate(path, (off_t)EDITOR_LARGEFILE_THRESHOLD) == 0);
+    char end;
+    assert(editor_text_copy(text, EDITOR_LARGEFILE_THRESHOLD, 1, &end) == 1 && end == 'Z');
+    wait_for_watch(&ide, tab, rev);
+    assert(!tab->disk_conflict && editor_text_length(text) == EDITOR_LARGEFILE_THRESHOLD);
+    assert(!view->read_only && !editor_document_read_only(doc));
+    assert(view->soft_wrap && view->show_minimap);
+    assert(wsap_syntax_lang(view->syntax) == WSAP_LANG_C);
+    assert(editor_text_original(text, NULL));
+
+    rev = editor_document_revision(doc);
+    fp = fopen(path, "ab");
+    assert(fp && fputc('Y', fp) == 'Y' && fclose(fp) == 0);
+    wait_for_watch(&ide, tab, rev);
+    assert(view->read_only && !view->soft_wrap && !view->show_minimap);
+    assert(editor_text_copy(text, EDITOR_LARGEFILE_THRESHOLD, 1, &end) == 1 && end == 'Y');
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_EDITOR_TOGGLE_SOFT_WRAP, NULL));
+    assert(ide.settings.soft_wrap && !view->soft_wrap);
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_EDITOR_ENABLE_LARGE_FILE_EDITING, NULL));
+    assert(ide.modal_kind != WSAP_MODAL_NONE && view->read_only);
+    wsap_modals_close(&ide);
+    wui_tk_font_session *fonts = NULL;
+    assert(wui_tk_font_new_session(&fonts) == WUI_TK_OK);
+    wui_tk_surface surface;
+    wui_tk_surface_init(&surface, NULL, NULL);
+    wui_tk_surface_set_fonts(&surface, fonts);
+    assert(wui_tk_surface_set_root(&surface, ide.ui_root));
+    wsap_ide_sync_chrome(&ide, 0, 1440, true);
+    wui_tk_surface_resize(&surface, (wui_tk_vec2i){1440, 900});
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        wui_tk_surface_prepare(&surface);
+        wui_tk_rect2i bounds = wui_tk_widget_bounds(ide.status_wrap_btn);
+        assert(bounds.width && bounds.height);
+        wui_tk_ui_event click = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+            .kind = WUI_TK_POINTER_PRESS, .button = WUI_TK_POINTER_BUTTON_PRIMARY,
+            .pos = {bounds.x + bounds.width / 2, bounds.y + bounds.height / 2},
+        }, 1);
+        assert(wui_tk_surface_dispatch(&surface, &click));
+        click.data.pointer.kind = WUI_TK_POINTER_RELEASE;
+        (void)wui_tk_surface_dispatch(&surface, &click);
+        assert(ide.modal_kind != WSAP_MODAL_NONE && view->read_only);
+        if (!attempt) wsap_modals_close(&ide);
+    }
+    assert(wsap_modals_confirm(&ide, false));
+    assert(!view->read_only && !editor_document_read_only(doc) && !editor_document_modified(doc));
+    assert(view->soft_wrap && view->show_minimap && wsap_syntax_lang(view->syntax) == WSAP_LANG_C);
+    assert(editor_text_copy(text, EDITOR_LARGEFILE_THRESHOLD, 1, &end) == 1 && end == 'Y');
+    assert(editor_document_insert(doc, 0, "X", 1));
+    assert(wui_tk_surface_finish(&surface));
+    wsap_ide_destroy(&ide);
+    wui_tk_font_done_session(fonts);
 }
 
 static void test_watch_reload(const char *root)
@@ -1532,6 +1643,7 @@ int main(int argc, char **argv)
     test_disable_pending_formatter(root, self_exe);
 
 #if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
+    test_large_file_tab(root);
     test_watch_reload(root);
     test_long_manual_launch();
 #endif

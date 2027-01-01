@@ -2215,10 +2215,13 @@ void wsap_ide_update_statusbar(wsap_ide *ide)
         if (ide->status_enc_btn) wui_tk_widget_set_hidden(ide->status_enc_btn, false);
         if (ide->status_lang_lbl) wui_tk_label_set_text(ide->status_lang_lbl, lang);
         if (ide->status_lang_btn) wui_tk_widget_set_hidden(ide->status_lang_btn, false);
+        bool large = editor_document_large_file(ev->doc);
         if (ide->status_wrap_lbl) {
-            wui_tk_label_set_text(ide->status_wrap_lbl, ev->soft_wrap ? "Wrap" : "NoWrap");
+            wui_tk_label_set_text(ide->status_wrap_lbl, large ? "Large file (read-only)" :
+                                  ev->soft_wrap ? "Wrap" : "NoWrap");
         }
         if (ide->status_wrap_btn) {
+            wui_tk_widget_set_tooltip(ide->status_wrap_btn, large ? "Enable editing" : "Toggle Soft Wrap");
             wui_tk_widget_set_class(ide->status_wrap_btn,
                                     ev->soft_wrap ? "ide-status-item active" : "ide-status-item");
             wui_tk_widget_set_hidden(ide->status_wrap_btn, false);
@@ -2828,9 +2831,10 @@ static void sync_editor_settings(const wsap_ide *ide, wsap_editor_view *ev)
     wsap_ide_sync_editor_vim(ide, ev);
     ev->tab_size = s->tab_size ? s->tab_size : 4u;
     ev->soft_tabs = s->soft_tabs;
-    ev->soft_wrap = s->soft_wrap;
+    bool large = editor_document_large_file(ev->doc);
+    ev->soft_wrap = s->soft_wrap && !large;
     ev->line_numbers = s->line_numbers;
-    ev->show_inlay_hints = s->inlay_hints;
+    ev->show_inlay_hints = s->inlay_hints && !large;
     ev->show_whitespaces = s->show_whitespaces;
     ev->indent_guides = s->indent_guides;
     wsap_editor_view_set_show_minimap(ev, s->show_minimap);
@@ -4602,6 +4606,26 @@ static void open_save_as_prompt_for(wsap_ide *ide, wsap_tab *tab, bool from_save
     ide->save_as_from_save_all = from_save_all;
 }
 
+static bool unbind_language_server(wsap_ide *ide, wsap_tab *target);
+static void clear_editor_git_state(wsap_tab *tab);
+
+static void sync_large_file_mode(wsap_ide *ide, wsap_tab *tab)
+{
+    wsap_editor_view *view = tab->editor;
+    bool reports = unbind_language_server(ide, tab);
+    clear_editor_git_state(tab);
+    view->read_only = editor_document_read_only(view->doc);
+    sync_editor_settings(ide, view);
+    wsap_editor_view_set_lang(view, wsap_editor_view_detect_lang(view));
+    if (view->changes) wsap_editor_view_set_change_base(view, NULL);
+    if (tab == wsap_ide_active_tab(ide)) {
+        wsap_ide_ensure_lsp_for_active(ide);
+        wsap_panels_outline_changed(ide);
+        wsap_ide_update_statusbar(ide);
+    }
+    if (reports) wsap_ide_refresh_diagnostics(ide);
+}
+
 static bool reload_external_tab(wsap_ide *ide, wsap_tab *tab)
 {
     wsap_editor_view *view = tab->editor;
@@ -4609,12 +4633,14 @@ static bool reload_external_tab(wsap_ide *ide, wsap_tab *tab)
     uint64_t caret = pc ? pc->head : 0;
     uint64_t anchor = pc ? pc->anchor : caret;
     /* Reload replaces only the document. The view keeps its scroll offsets. */
+    bool large = editor_document_large_file(view->doc);
     if (!editor_document_reload(view->doc)) return false;
     uint64_t length = editor_text_length(editor_document_text(view->doc));
     wsap_cursors_set(&view->cursors, anchor < length ? anchor : length,
                      caret < length ? caret : length);
     tab->disk_conflict = false;
-    wsap_editor_view_reparse(view, true);
+    if (large != editor_document_large_file(view->doc)) sync_large_file_mode(ide, tab);
+    else wsap_editor_view_reparse(view, true);
     wsap_editor_view_notify_change(view);
     wui_tk_widget_invalidate_flags(&view->widget, WUI_TK_WIDGET_INVALIDATE_PAINT);
     if (ide->sym_index)
@@ -5096,6 +5122,10 @@ static bool fmt_save_begin(wsap_ide *ide, wsap_tab *tab, bool from_save_all)
 bool wsap_ide_save_tab(wsap_ide *ide, wsap_tab *tab, bool format_first)
 {
     if (!ide || !tab || close_in_progress(ide)) return false;
+    if (tab->editor && editor_document_large_file(tab->editor->doc)) {
+        wsap_ide_show_toast(ide, "File is read-only. Run Editor: Enable Large File Editing first.", NULL);
+        return false;
+    }
     if (tab->kind == WSAP_ITEM_KEYMAP) {
         bool saved = wsap_ide_save_keymap(ide);
         wsap_ide_show_toast(ide, saved ? "Saved keymap.json" : "Failed to save keymap.json", NULL);
@@ -5243,13 +5273,7 @@ static bool bind_editor_path(wsap_ide *ide, wsap_tab *target, char *new_path, ch
         free(entry->path);
         entry->path = strdup(new_path);
     }
-    struct editor_line fl;
-    char first[128] = { 0 };
-    if (editor_text_line(editor_document_text(target->editor->doc), 0u, &fl)) {
-        size_t n = fl.length < sizeof(first) - 1u ? (size_t)fl.length : sizeof(first) - 1u;
-        editor_text_copy(editor_document_text(target->editor->doc), fl.start, n, first);
-    }
-    wsap_editor_view_set_lang(target->editor, wsap_lang_detect(new_path, first));
+    wsap_editor_view_set_lang(target->editor, wsap_editor_view_detect_lang(target->editor));
     const char *lang = lsp_lang_id(wsap_syntax_lang(target->editor->syntax));
     wsap_lsp_pool_slot *slot = lsp_slot_for_file(ide, lang, new_path);
     if (slot) {
@@ -6512,7 +6536,7 @@ static void refresh_editor_diff(wsap_ide *ide, wsap_editor_view *ev);
 
 const char *wsap_editor_git_path(const wsap_editor_view *ev, const char *root)
 {
-    if (!root || !*root || !ev || !ev->doc) return NULL;
+    if (!root || !*root || !ev || !ev->doc || editor_document_large_file(ev->doc)) return NULL;
     const char *path = editor_document_path(ev->doc);
     if (!path || !*path) return NULL;
     if (!wsap_path_absolute(path)) return path;
@@ -11282,6 +11306,31 @@ static bool status_lsp_event_cb(wui_tk_widget *widget, const wui_tk_ui_event *ev
     return true;
 }
 
+static void enable_large_file_editing(void *data)
+{
+    wsap_ide *ide = data;
+    wsap_tab *tab = wsap_ide_active_tab(ide);
+    if (!tab || tab->id != ide->large_file_edit_id || !tab->editor ||
+        !editor_document_large_file(tab->editor->doc)) return;
+    if (!editor_document_enable_editing(tab->editor->doc)) {
+        wsap_ide_show_toast(ide, "Could not create an editable buffer. The snapshot is still open.", NULL);
+        return;
+    }
+    sync_large_file_mode(ide, tab);
+    wsap_editor_view_notify_change(tab->editor);
+    wsap_ide_refresh_git_for_active(ide);
+}
+
+void wsap_ide_offer_large_file_editing(wsap_ide *ide)
+{
+    wsap_tab *tab = wsap_ide_active_tab(ide);
+    if (!tab || !tab->editor || !editor_document_large_file(tab->editor->doc)) return;
+    ide->large_file_edit_id = tab->id;
+    wsap_modals_confirm_action(ide, "Enable editing?",
+        "Loading the full file for editing can take time and use more memory.",
+        "Enable Editing", enable_large_file_editing, ide);
+}
+
 static bool status_wrap_event_cb(wui_tk_widget *widget, const wui_tk_ui_event *ev, void *ud)
 {
     (void)widget;
@@ -11289,7 +11338,10 @@ static bool status_wrap_event_cb(wui_tk_widget *widget, const wui_tk_ui_event *e
     if (!ide || !ev || ev->kind != WUI_TK_EVENT_POINTER) return false;
     const wui_tk_pointer_event *p = &ev->data.pointer;
     if (p->kind == WUI_TK_POINTER_PRESS && p->button == WUI_TK_POINTER_BUTTON_PRIMARY) {
-        wsap_dispatch_action(ide, WSAP_ACT_EDITOR_TOGGLE_SOFT_WRAP, NULL);
+        wsap_editor_view *view = wsap_ide_active_editor(ide);
+        bool large = view && editor_document_large_file(view->doc);
+        wsap_dispatch_action(ide, large ? WSAP_ACT_EDITOR_ENABLE_LARGE_FILE_EDITING :
+                                          WSAP_ACT_EDITOR_TOGGLE_SOFT_WRAP, NULL);
         return true;
     }
     return false;

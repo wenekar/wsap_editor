@@ -7,6 +7,15 @@ Delete or Backspace asks to move the selected item to Trash. **Delete** in the c
 asks to remove it permanently, including the contents of a folder. Press `Escape` to cancel.
 If the contents change while the dialog is open, select the item again to review it.
 
+Text files larger than 50 MiB open as read-only snapshots. You can scroll, search, select,
+and copy. The editor skips wrapping, the minimap, syntax analysis, Git annotations, and
+language server requests for that tab. Linux uses a copy-on-write snapshot on filesystems
+that support it. Otherwise the editor keeps one copy in memory.
+
+Click **Large file (read-only)** in the status bar or run **Editor: Enable Large File Editing**
+from the command palette. Choose **Enable Editing** to load the snapshot into the regular editor. This operation can take time and use more memory.
+Cancel keeps the snapshot open. Neither choice changes the file on disk.
+
 Click the search field in the title bar to open the picker and switch between Files, Recent, Find in Files, Symbols, Commands, and Commits (Commits appears when a Git repository is open). The arrows beside the search field and the mouse Back and Forward buttons step through your navigation history, and the three layout buttons on the right toggle the primary sidebar, bottom panel, and secondary sidebar.
 
 | Shortcut (macOS / Linux and Windows) | Action |

@@ -17,6 +17,7 @@
 #include "editor/edit.h"
 #include "editor/position.h"
 #include "editor/text.h"
+#include "editor/utf8.h"
 #include "ui/editor/vim.h"
 #include "ui/icons/icons.h"
 #include "ui/inline_changes.h"
@@ -80,26 +81,9 @@ static size_t format_u32_ascii(uint32_t val, char out[16])
     return n;
 }
 
-static inline size_t printable_prefix(const char *utf8, size_t len)
-{
-    /* Subtraction marks controls, addition marks DEL, and the original
-     * high bits exclude non-ASCII. memcpy permits unaligned input. */
-    size_t i = 0;
-    while (len - i >= 8) {
-        uint64_t word;
-        memcpy(&word, utf8 + i, sizeof(word));
-        if ((word | (word - UINT64_C(0x2020202020202020)) |
-             (word + UINT64_C(0x0101010101010101))) & UINT64_C(0x8080808080808080))
-            break;
-        i += 8;
-    }
-    while (i < len && (unsigned char)utf8[i] - 0x20u <= 0x5eu) ++i;
-    return i;
-}
-
 static inline bool is_printable_ascii_run(const char *utf8, size_t len)
 {
-    return printable_prefix(utf8, len) == len;
+    return editor_printable_ascii_prefix(utf8, len) == len;
 }
 
 /* The font backend shapes words between spaces. Keep mixed-script words
@@ -113,7 +97,7 @@ static size_t segment_length(const char *bytes, size_t length, bool uniform)
     }
     size_t i = 0;
     while (i < length) {
-        size_t n = printable_prefix(bytes + i, length - i);
+        size_t n = editor_printable_ascii_prefix(bytes + i, length - i);
         if (!i && (n == length || bytes[n] == '\t')) return n;
         if (n > 1024 + 32) return i ? i + 32 : n - 32;
         size_t start = i > 512 ? i : 512;
@@ -845,7 +829,7 @@ static bool printable_line(struct wsap_editor_paint_cache *pc, const struct edit
     size_t slot = line % (sizeof(pc->ascii_lines) / sizeof(pc->ascii_lines[0]));
     if (pc->ascii_lines[slot] == line + 1)
         return true;
-    if (!is_printable_ascii_run(bytes, length))
+    if (!editor_text_printable_ascii(text, bytes, length))
         return false;
     pc->ascii_lines[slot] = line + 1;
     pc->unbroken &= ~(UINT32_C(1) << slot);
@@ -1341,7 +1325,8 @@ static int line_byte_to_x_px_h(const wsap_editor_view *view,
     if (target_byte > len) target_byte = len;
     if ((!bytes || len == 0u) && nsh == 0u) return 0;
     if (nsh == 0u && view->mono_all_styles_uniform &&
-        is_printable_ascii_run(bytes, (size_t)target_byte)) {
+        (target_byte <= 8192 ? is_printable_ascii_run(bytes, (size_t)target_byte) :
+         editor_text_printable_ascii(editor_document_text(view->doc), bytes, (size_t)target_byte))) {
         return (int)((float)target_byte * view->mono_ascii_adv_px[0] + 0.5f);
     }
     if (tab_size == 0u) tab_size = 4u;
@@ -1435,7 +1420,7 @@ static uint64_t byte_col_from_x_px_h(const wsap_editor_view *view,
             shi++;
         }
         if (uniform && (unsigned char)bytes[i] - 0x20u <= 0x5eu) {
-            size_t count = printable_prefix(bytes + i, (size_t)(len - i));
+            size_t count = editor_printable_ascii_prefix(bytes + i, (size_t)(len - i));
             float adv = view->mono_ascii_adv_px[0];
             float end = cur_x + (float)count * adv;
             if (rel_x < (on_cell ? roundf(end) : end)) {
@@ -4832,7 +4817,7 @@ static void paint_item_icon(wui_tk_paint_context *paint, const wsap_editor_view 
     if (idx >= sizeof(completion_icons) / sizeof(completion_icons[0])) idx = 0;
     wsap_icon_id icon = action ? WSAP_ICON_LIGHTBULB : completion_icons[idx].icon;
     wui_tk_color color = action ? th->warning : th->tok[completion_icons[idx].token];
-    int size = wui_tk_min_i32(height, editor_px(view, action ? 12 : 16));
+    int size = wui_tk_min_i32(height, editor_px(view, action ? 12.0f : 16.0f));
     int cx = x + editor_px(view, 18), cy = y + height / 2;
     wui_tk_rect2i box = {cx - size / 2, cy - size / 2, size, size};
     if (wsap_icon_paint(view->icon_cache, paint, icon, box, color)) return;
@@ -8935,6 +8920,21 @@ static const wui_tk_widget_ops WSAP_EDITOR_VIEW_OPS = {
     .clip_children = true,
 };
 
+enum wsap_lang wsap_editor_view_detect_lang(const wsap_editor_view *view)
+{
+    if (!view || !view->doc || editor_document_large_file(view->doc)) return WSAP_LANG_PLAIN;
+    const char *path = editor_document_path(view->doc);
+    char first_line[256] = { 0 };
+    struct editor_line li;
+    const struct editor_text *txt = editor_document_text(view->doc);
+    if (editor_text_line(txt, 0u, &li) && li.length > 0u) {
+        size_t n = li.length < sizeof(first_line) - 1u ? (size_t)li.length : sizeof(first_line) - 1u;
+        editor_text_copy(txt, li.start, n, first_line);
+        first_line[n] = '\0';
+    }
+    return wsap_lang_detect(path, first_line);
+}
+
 bool wsap_editor_view_init(wsap_editor_view *view,
                            struct editor_document *doc,
                            bool take_ownership,
@@ -8977,21 +8977,13 @@ bool wsap_editor_view_init(wsap_editor_view *view,
     editor_document_set_snippets(view->doc, &view->snippets);
     wsap_kill_ring_init(&view->kill_ring);
 
-    const char *path = editor_document_path(view->doc);
-    char first_line[256] = { 0 };
-    struct editor_line li;
-    const struct editor_text *txt = editor_document_text(view->doc);
-    if (editor_text_line(txt, 0u, &li) && li.length > 0u) {
-        size_t n = li.length < sizeof(first_line) - 1u ? (size_t)li.length : sizeof(first_line) - 1u;
-        editor_text_copy(txt, li.start, n, first_line);
-        first_line[n] = '\0';
-    }
+    view->read_only = editor_document_read_only(view->doc);
     view->notified_revision = editor_document_revision(view->doc);
-    view->syntax = wsap_syntax_create(wsap_lang_detect(path, first_line));
+    view->syntax = wsap_syntax_create(wsap_editor_view_detect_lang(view));
     wsap_syntax_enable_interactive(view->syntax);
     view->parsed_revision = UINT64_MAX;
     view->minimap_cache_rev = UINT64_MAX;
-    view->show_minimap = true;
+    view->show_minimap = !editor_document_large_file(view->doc);
     view->indent_guides = WSAP_INDENT_GUIDES_DEFAULT;
     view->sticky_hover_idx = -1;
     view->gutter_hover_line = -1;
@@ -9270,7 +9262,7 @@ void wsap_editor_view_set_font_size(wsap_editor_view *view, float font_size_px)
 void wsap_editor_view_set_lang(wsap_editor_view *view, enum wsap_lang lang)
 {
     if (!view || !view->syntax) return;
-    wsap_syntax_set_lang(view->syntax, lang);
+    wsap_syntax_set_lang(view->syntax, editor_document_large_file(view->doc) ? WSAP_LANG_PLAIN : lang);
     wsap_editor_view_reparse(view, true);
     wui_tk_widget_invalidate_flags(&view->widget, WUI_TK_WIDGET_INVALIDATE_PAINT);
 }
@@ -9310,7 +9302,8 @@ void wsap_editor_view_reparse(wsap_editor_view *view, bool force)
     if (!force && view->parsed_revision == rev) {
         return;
     }
-    wsap_syntax_bind(view->syntax, editor_document_text(view->doc));
+    wsap_syntax_bind(view->syntax, editor_document_large_file(view->doc) ?
+                                   NULL : editor_document_text(view->doc));
     view->parsed_revision = rev;
     struct wsap_editor_paint_cache *pc = view->paint_cache;
     if (pc) {
@@ -10123,6 +10116,7 @@ void wsap_editor_view_set_fold_candidates(struct wsap_editor_view *ev,
 void wsap_editor_view_set_show_minimap(struct wsap_editor_view *ev, bool show)
 {
     if (!ev) return;
+    if (editor_document_large_file(ev->doc)) show = false;
     if (ev->show_minimap != show) {
         ev->show_minimap = show;
         ev->cached_wrap_rows_valid = false;

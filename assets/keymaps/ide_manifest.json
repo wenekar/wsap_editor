@@ -1,7 +1,7 @@
 {
   "source": "zed-industries/zed default-{linux,macos,windows}.json",
-  "total_union": 649,
-  "ide_count": 556,
+  "total_union": 650,
+  "ide_count": 557,
   "excluded_count": 93,
   "ide_actions": [
     {
@@ -1550,6 +1550,20 @@
       "contexts": [
         "Editor"
       ]
+    },
+    {
+      "enum": "WSAP_ACT_EDITOR_ENABLE_LARGE_FILE_EDITING",
+      "name": "editor::EnableLargeFileEditing",
+      "label": "Editor: Enable Large File Editing",
+      "namespace": "editor",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "has_arg": false,
+      "sample_bindings": {},
+      "contexts": []
     },
     {
       "enum": "WSAP_ACT_EDITOR_EXPAND_ALL_DIFF_HUNKS",

@@ -50,6 +50,7 @@ OWN_ACTIONS = (
     "editor::CopyDiagnosticLocation",
     "editor::CopyDiagnosticMessage",
     "editor::EditBreakpointCondition",
+    "editor::EnableLargeFileEditing",
     "editor::RemoveDuplicateLines",
     "editor::RestartLanguageServer",
     "editor::SortLinesAscending",

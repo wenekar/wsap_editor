@@ -524,6 +524,10 @@ void wsap_editor_view_set_font(wsap_editor_view *view, const char *family, float
 /* Updates the editor font size in logical pixels and recalculates metrics. */
 void wsap_editor_view_set_font_size(wsap_editor_view *view, float font_size_px);
 
+/* Detects the current language from the path and first line. Large-file
+ * snapshots always use plain text. */
+enum wsap_lang wsap_editor_view_detect_lang(const wsap_editor_view *view);
+
 /* Updates the syntax language from lang and reparses the document. */
 void wsap_editor_view_set_lang(wsap_editor_view *view, enum wsap_lang lang);
 

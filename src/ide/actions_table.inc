@@ -82,6 +82,7 @@ static const wsap_action_info WSAP_ACTION_TABLE[] = {
     { WSAP_ACT_EDITOR_DUPLICATE_LINE_UP, "editor::DuplicateLineUp", "Editor: Duplicate Line Up", "editor", 7u, false },
     { WSAP_ACT_EDITOR_EDIT_BREAKPOINT_CONDITION, "editor::EditBreakpointCondition", "Editor: Edit Breakpoint Condition", "editor", 7u, false },
     { WSAP_ACT_EDITOR_EDIT_LOG_BREAKPOINT, "editor::EditLogBreakpoint", "Editor: Edit Log Breakpoint", "editor", 7u, false },
+    { WSAP_ACT_EDITOR_ENABLE_LARGE_FILE_EDITING, "editor::EnableLargeFileEditing", "Editor: Enable Large File Editing", "editor", 7u, false },
     { WSAP_ACT_EDITOR_EXPAND_ALL_DIFF_HUNKS, "editor::ExpandAllDiffHunks", "Editor: Expand All Diff Hunks", "editor", 7u, false },
     { WSAP_ACT_EDITOR_EXPAND_EXCERPTS, "editor::ExpandExcerpts", "Editor: Expand Excerpts", "editor", 7u, false },
     { WSAP_ACT_EDITOR_FIND_ALL_REFERENCES, "editor::FindAllReferences", "Editor: Find All References", "editor", 7u, false },

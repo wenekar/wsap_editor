@@ -3334,7 +3334,15 @@ bool wsap_dispatch_action(wsap_ide *ide, wsap_action_id id, const char *arg_json
         wsap_ide_show_toast(ide, mode, NULL);
         return true;
     }
+    case WSAP_ACT_EDITOR_ENABLE_LARGE_FILE_EDITING:
+        wsap_ide_offer_large_file_editing(ide);
+        return true;
     case WSAP_ACT_EDITOR_TOGGLE_SOFT_WRAP: {
+        wsap_editor_view *ev = wsap_ide_active_editor(ide);
+        if (ev && editor_document_large_file(ev->doc)) {
+            wsap_ide_show_toast(ide, "Soft wrap is unavailable in large-file mode", NULL);
+            return true;
+        }
         ide->settings.soft_wrap = !ide->settings.soft_wrap;
         wsap_ide_sync_settings(ide);
         wsap_ide_show_toast(ide, ide->settings.soft_wrap ? "Soft wrap enabled" : "Soft wrap disabled", NULL);
@@ -5237,7 +5245,9 @@ bool wsap_dispatch_action(wsap_ide *ide, wsap_action_id id, const char *arg_json
         return true;
     case WSAP_ACT_WORKSPACE_SAVE_AS: {
         const char *path = active_file_path(ide);
-        if (!path) wsap_ide_save_tab(ide, wsap_ide_active_tab(ide), false);
+        wsap_editor_view *ev = wsap_ide_active_editor(ide);
+        if (!path || (ev && editor_document_large_file(ev->doc)))
+            wsap_ide_save_tab(ide, wsap_ide_active_tab(ide), false);
         else wsap_modals_open_prompt(ide, WSAP_PROMPT_SAVE_AS, "Save As", path);
         return true;
     }

@@ -642,6 +642,7 @@ typedef struct wsap_ide {
     /* Active modal/overlay state. */
     wsap_modal_kind modal_kind;
     wsap_prompt_kind prompt_kind;
+    uint64_t large_file_edit_id;
     char modal_query[256];
     char modal_title[128];
     wsap_picker_entry *picker_items;
@@ -831,6 +832,9 @@ void wsap_ide_refresh_style(wsap_ide *ide);
 /* Changes the active editor language, retires stale document results, and
  * selects the server for the new language and project root. */
 void wsap_ide_set_active_language(wsap_ide *ide, enum wsap_lang lang);
+/* Offers to load the active snapshot as an editable buffer. Canceling or
+ * switching tabs leaves the snapshot unchanged. */
+void wsap_ide_offer_large_file_editing(wsap_ide *ide);
 
 /* Applies font families and sizes to editors, previews, and terminals. */
 void wsap_ide_sync_fonts(wsap_ide *ide);
