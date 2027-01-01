@@ -225,6 +225,7 @@ static void test_modified_tab(void)
         wui_tk_widget_set_style_pseudo(button, 0);
         assert(wsap_dispatch_action(&ide, WSAP_ACT_EDITOR_UNDO, NULL));
         assert(!first->shown_dirty && !strcmp(wui_tk_widget_tooltip(button), "Close Tab"));
+        assert(!editor_document_has_draft(first->editor->doc));
         check_modified_mark(&surface, button, ide.theme->accent, false);
         assert(wui_tk_rect2i_eq(box, button->bounds) && wui_tk_rect2i_eq(following, neighbor->bounds));
     }
@@ -238,6 +239,10 @@ static void test_modified_tab(void)
     assert(ide.pending_close_tab == first && ide.dirty_prompt_active);
     wsap_modals_close(&ide);
     assert(!ide.pending_close_tab && first->shown_dirty);
+    assert(editor_document_has_draft(first->editor->doc));
+    click_button(&surface, button);
+    assert(ide.pending_close_tab == first && wsap_modals_confirm(&ide, true));
+    assert(ide.active_pane->tab_count == 1 && wsap_ide_active_tab(&ide) == next);
     assert(wui_tk_surface_finish(&surface));
     wui_tk_css_sheet_destroy(&sheet);
     wsap_ide_destroy(&ide);

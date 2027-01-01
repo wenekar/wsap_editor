@@ -52,6 +52,7 @@
 #include "ui/modals.h"
 #include "ui/panels.h"
 #include "ui/recording/controls.h"
+#include "ui/recovery.h"
 #include "ui/terminal/links.h"
 #include "ui/theme/import.h"
 
@@ -706,6 +707,7 @@ bool wsap_ide_init(wsap_ide *ide, bool headless)
     if (!ide) return false;
     memset(ide, 0, sizeof(*ide));
     ide->headless = headless;
+    ide->session_disabled = wsap_ide_session_env_disabled();
     ide->term_wake_rd = -1;
     ide->term_wake_wr = -1;
     if (!wsap_panels_init(ide)) return false;
@@ -2288,6 +2290,7 @@ static void editor_on_change_cb(void *ud, wsap_editor_view *ev)
     }
     wsap_tab *tab = find_tab_for_editor(ide, ev);
     if (tab) {
+        wsap_recovery_capture(ide, tab, false);
         discard_pending_diagnostics(tab, 0);
         clear_lsp_doc_features(tab);
         if (tab->preview_count && !ide->preview_due_ms)
@@ -4721,6 +4724,7 @@ bool wsap_ide_edit_buffers(wsap_ide *ide, struct wsap_edit_buffer *files, size_t
         /* didOpen already carries the edited text. A second full didChange
          * would resend the same bytes and advance the server version. */
         tab->editor->notified_revision = editor_document_revision(tab->editor->doc);
+        wsap_recovery_capture(ide, tab, false);
         sync_tab_modified(ide, tab);
         const char *lang = tab->editor->syntax ? lsp_lang_id(wsap_syntax_lang(tab->editor->syntax)) : NULL;
         wsap_lsp_pool_slot *slot = lsp_slot_for_file(ide, lang, tab->path);
@@ -4983,6 +4987,7 @@ static bool save_tab_write_version(wsap_ide *ide, wsap_tab *tab, bool notify_use
         return false;
     }
     if (ok) {
+        tab->recovered = tab->recovery_failed = false;
         tab->disk_conflict = false;
         if (ide->sym_index) {
             char norm[PATH_MAX];
@@ -5327,6 +5332,7 @@ static bool save_as_version(wsap_ide *ide, wsap_tab *target, const char *path,
         wsap_ide_show_toast(ide, "Save As failed", NULL);
         return false;
     }
+    target->recovered = target->recovery_failed = false;
     bool had_reports = bind_editor_path(ide, target, new_path, new_title);
     path = target->path;
     wsap_modals_invalidate_file_cache(ide);
@@ -5489,6 +5495,9 @@ static void remove_tab(wsap_ide *ide, wsap_pane *pane, size_t index, close_chang
         ide->dap_hover_ev = NULL;
         ide->dap_hover_pending = false;
     }
+    /* A later Cancel in a multi-tab prompt must keep earlier drafts. */
+    if (t->editor && editor_document_has_draft(t->editor->doc))
+        editor_document_journal_commit(t->editor->doc);
     detach_tab_widget(t);
     tab_destroy(pane_remove_tab_ptr(pane, index));
 }
@@ -8700,9 +8709,11 @@ static bool serialize_session_preferences(yyjson_mut_doc *doc, const wsap_settin
 
 bool wsap_ide_save_session(wsap_ide *ide)
 {
-    if (!ide || ide->headless || ide->session_disabled || ide->session_save_disabled) {
-        return false;
-    }
+    if (!ide || ide->headless || ide->session_disabled) return false;
+    for (wsap_pane_node *n = wsap_pane_first_leaf(ide->pane_root); n; n = wsap_pane_next_leaf(n))
+        for (size_t i = 0; i < n->pane->tab_count; ++i)
+            wsap_recovery_capture(ide, n->pane->tabs[i], true);
+    if (ide->session_save_disabled) return false;
     char *path = wsap_settings_session_path();
     if (!path) return false;
     yyjson_mut_doc *mdoc = yyjson_mut_doc_new(NULL);
@@ -8979,9 +8990,8 @@ static void restore_dock_layout(wsap_ide *ide, yyjson_val *docks)
         wsap_ide_restore_float(ide, d);
 }
 
-bool wsap_ide_restore_session(wsap_ide *ide)
+static bool restore_layout(wsap_ide *ide)
 {
-    if (!ide || ide->session_disabled || wsap_ide_has_dirty_tabs(ide)) return false;
     char *path = wsap_settings_session_path();
     if (!path) return false;
     size_t len = 0u;
@@ -9087,6 +9097,13 @@ bool wsap_ide_restore_session(wsap_ide *ide)
     ide->session_dirty = false;
     ide->session_save_due_ms = 0u;
     return restored_tabs > 0u;
+}
+
+bool wsap_ide_restore_session(wsap_ide *ide)
+{
+    if (!ide || ide->session_disabled || wsap_ide_has_dirty_tabs(ide)) return false;
+    bool restored = restore_layout(ide);
+    return wsap_recovery_restore(ide, false) || restored;
 }
 
 static uint64_t mix_sig64(uint64_t h, uint64_t v)
@@ -9311,7 +9328,7 @@ bool wsap_ide_poll_io(wsap_ide *ide)
             for (wsap_pane_node *leaf = wsap_pane_first_leaf(ide->pane_root); leaf; leaf = wsap_pane_next_leaf(leaf)) {
                 for (size_t ti = 0u; ti < leaf->pane->tab_count; ti++) {
                     wsap_tab *t = leaf->pane->tabs[ti];
-                    if (tab_is_dirty(t) && !t->disk_conflict && t->editor && !t->editor->read_only &&
+                    if (tab_is_dirty(t) && !t->recovered && !t->disk_conflict && t->editor && !t->editor->read_only &&
                         editor_document_path(t->editor->doc)) {
                         if (save_tab_write_now(ide, t, false)) {
                             saved_any = true;

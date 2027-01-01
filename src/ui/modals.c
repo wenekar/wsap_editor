@@ -5930,6 +5930,7 @@ bool wsap_modals_confirm(wsap_ide *ide, bool secondary)
         if (ev && ev->doc && !ev->read_only && parse_size_arg(payload, &ev_idx) && ev_idx < count) {
             const wsap_encoding_item *item = &WSAP_ENCODING_ITEMS[ev_idx];
             editor_document_set_encoding(ev->doc, (struct editor_encoding_info){item->encoding, item->bom});
+            wsap_editor_view_notify_change(ev);
             char msg[96];
             snprintf(msg, sizeof(msg), "Encoding: %s", item->label);
             wsap_ide_show_toast(ide, msg, NULL);

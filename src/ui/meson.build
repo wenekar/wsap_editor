@@ -24,6 +24,7 @@ ui_src = files(
     'python/console.c',
     'python/python.c',
     'recording/controls.c',
+    'recovery.c',
     'review.c',
     'scrollbar.c',
     'symbol_picker.c',

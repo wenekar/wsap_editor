@@ -243,6 +243,8 @@ typedef struct wsap_tab {
     wui_tk_button *close_button;
     bool shown_dirty;
     bool disk_conflict;
+    bool recovered; /* Wait for an explicit save before resuming autosave. */
+    bool recovery_failed;
     uint64_t lsp_features_due_ms;
     wsap_lsp_doc_request inlay_request;
     uint32_t inlay_first_line, inlay_last_line; /* Inclusive prefetched interval. */
@@ -1311,7 +1313,7 @@ void wsap_ide_reset_frame_stats(struct wsap_ide *ide);
  * or show_fps_overlay changes. */
 void wsap_ide_apply_fps_overlay_settings(struct wsap_ide *ide);
 
-/* Returns true when WSAP_NO_SESSION disables reading and writing session.json. */
+/* Reports whether WSAP_NO_SESSION disables layout and recovery persistence. */
 bool wsap_ide_session_env_disabled(void);
 
 /* Returns true when a session.json file already exists on disk. */
@@ -1324,8 +1326,8 @@ void wsap_ide_mark_session_dirty(wsap_ide *ide);
  * to session.json. Returns false when disabled or when persistence fails. */
 bool wsap_ide_save_session(wsap_ide *ide);
 
-/* Restores open roots, panes, tabs, dock state, and cursor/scroll state from
- * session.json. Refuses to replace unsaved edits. Returns true if a tab was restored. */
+/* Restores workspace layout and abandoned drafts, including when session.json
+ * is missing. Refuses to replace unsaved edits. Returns true if a tab was restored. */
 bool wsap_ide_restore_session(wsap_ide *ide);
 
 #endif /* WSAP_UI_WORKSPACE_H */

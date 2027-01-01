@@ -109,6 +109,11 @@ char *wsap_settings_session_path(void)
     return join_config_file("session.json");
 }
 
+char *wsap_settings_recovery_dir(void)
+{
+    return join_config_file("recovery");
+}
+
 char *wsap_settings_keymap_path(void)
 {
     return join_config_file("keymap.json");

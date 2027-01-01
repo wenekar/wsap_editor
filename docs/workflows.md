@@ -108,7 +108,20 @@ In the tab switcher, type part of a filename and press `Enter` to open the selec
 
 To float a tool or dock group, drag a tool tab out of the editor, drag the grip to move its whole group, double-click the tab or grip to toggle floating and docked states, or run commands such as "Float Search" and "Float Bottom Dock" in the command palette. To dock a floating window, drag the window to a highlighted edge guide on the left, right, top, or bottom, or drop the window onto a tab strip to join that group. Closing a floating window returns its tabs to the editor. On systems without global desktop coordinates, dock through double-click or a command such as "Dock Search".
 
-Session restore preserves dock groups, active tabs, window sizes, available desktop positions, split layout, pinned tabs, selections, and scroll positions. Restoration skips missing files, untitled documents, and running shells; save new documents before quitting. Run "Reset Dock Layout" in the command palette to restore default dock groups and sizes without closing open documents.
+Session restore preserves dock groups, active tabs, window sizes, available desktop positions, split layout, pinned tabs, selections, and scroll positions. The layout skips missing files, untitled documents, and running shells. Run "Reset Dock Layout" in the command palette to restore default dock groups and sizes without closing open documents.
+
+### Recover unsaved edits
+
+After an unexpected exit, start the editor without arguments to reopen unsaved text, including untitled tabs. Starting with file or folder arguments limits recovery to those files and folders. The editor leaves drafts open in another window alone.
+
+| Situation | What happens |
+|---|---|
+| Original file still matches | The tab reopens with your edits. Review them and save explicitly to resume autosave. |
+| File changed or disappeared | The editor opens a separate recovered copy. Choose Save As to keep it. |
+| Last record was incomplete | The editor recovers through the last complete edit and shows a warning. |
+| Save, undo to the saved version, or confirm Don’t Save | The editor removes that draft. Cancel keeps the draft. |
+
+Drafts contain unencrypted text in the `recovery` directory beside `session.json`. Set `WSAP_NO_SESSION=1` before launch to disable both recording and restoration of drafts and layout. Recovery covers an editor crash. A power failure can still lose recent writes.
 
 ## Record and inspect frame timings
 

@@ -112,6 +112,7 @@ ui_test_src = files(
     'ui/python_test.c',
     'ui/python_console_test.c',
     'ui/recording_test.c',
+    'ui/recovery_test.c',
     'ui/save_test.c',
     'ui/scrollbar_test.c',
     'ui/settings_test.c',

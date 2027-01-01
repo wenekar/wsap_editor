@@ -25,6 +25,7 @@
 #include "ui/modals.h"
 #include "ui/panels.h"
 #include "ui/recording/controls.h"
+#include "ui/recovery.h"
 #include "ui/workspace.h"
 
 /* Loop watch for one descriptor of wsap_ide_poll_fds(). */
@@ -768,9 +769,8 @@ int wsap_app_run(int argc, char **argv)
 #endif
     wsap_ide_apply_theme(&ctx.ide, ctx.ide.settings.theme_name);
 
-    bool no_session = wsap_ide_session_env_disabled();
+    bool no_session = ctx.ide.session_disabled;
     bool has_cli_args = (open_dir != NULL || file_count > 0);
-    ctx.ide.session_disabled = no_session;
     ctx.ide.session_save_disabled = no_session || (has_cli_args && wsap_ide_has_saved_session());
 
     if (has_cli_args) {
@@ -785,6 +785,7 @@ int wsap_app_run(int argc, char **argv)
                 free(p);
             }
         }
+        (void)wsap_recovery_restore(&ctx.ide, true);
     } else if (!no_session) {
         (void)wsap_ide_restore_session(&ctx.ide);
     }

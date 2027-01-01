@@ -77,7 +77,7 @@ build/src/app/wsap_editor --dir . src/ui/chrome.c:24
 | `--vsync`, `--no-vsync` | Overrides the saved VSync preference for this launch |
 | `WSAP_EDITOR_CPU=1` | Forces CPU rendering without rebuilding |
 | `WSAP_DEBUG_GPU=1` | Prints the selected renderer on startup |
-| `WSAP_NO_SESSION=1` | Disables workspace session restoration and saving |
+| `WSAP_NO_SESSION=1` | Disables saving and restoring the workspace layout and crash recovery drafts |
 
 ## Rendering and window decorations
 

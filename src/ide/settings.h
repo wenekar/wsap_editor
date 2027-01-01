@@ -198,6 +198,9 @@ char *wsap_settings_config_path(void);
 /* Returns a newly allocated path to the user session.json file. Caller must free(). */
 char *wsap_settings_session_path(void);
 
+/* Returns the recovery directory beside session.json. Caller frees the path. */
+char *wsap_settings_recovery_dir(void);
+
 /* Returns a newly allocated path to the user keymap.json file. Caller must free(). */
 char *wsap_settings_keymap_path(void);
 
