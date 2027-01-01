@@ -9,7 +9,6 @@
 #include "ide/process/subprocess.h"
 
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -439,6 +438,14 @@ const char *wsap_git_last_error(const wsap_git *repo)
     return repo ? repo->last_error : "";
 }
 
+void wsap_git_changes_clear(struct wsap_git_changes *changes)
+{
+    if (!changes) return;
+    for (size_t i = 0; i < changes->count; ++i) free(changes->paths[i]);
+    free(changes->paths);
+    *changes = (struct wsap_git_changes){0};
+}
+
 void wsap_git_status_free(wsap_git_status_entry *entries, size_t count)
 {
     if (!entries)
@@ -539,39 +546,6 @@ static bool is_safe_relpath(const char *path)
             return false;
     }
     return strchr(path, '\\') == NULL;
-}
-
-static bool remove_tree_recursive(const char *path)
-{
-    struct stat st;
-    if (lstat(path, &st) != 0)
-        return errno == ENOENT;
-    if (!S_ISDIR(st.st_mode))
-        return unlink(path) == 0;
-    DIR *dir = opendir(path);
-    if (!dir)
-        return false;
-    bool ok = true;
-    struct dirent *ent;
-    while ((ent = readdir(dir)) != NULL) {
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
-            continue;
-        size_t plen = strlen(path) + 1 + strlen(ent->d_name) + 1;
-        char *child = malloc(plen);
-        if (!child) {
-            errno = ENOMEM;
-            ok = false;
-            break;
-        }
-        snprintf(child, plen, "%s/%s", path, ent->d_name);
-        if (!remove_tree_recursive(child))
-            ok = false;
-        free(child);
-    }
-    closedir(dir);
-    if (ok && rmdir(path) != 0)
-        ok = false;
-    return ok;
 }
 
 static char *commit_summary_dup(const git_commit *commit)
@@ -1624,87 +1598,98 @@ wsap_git_err wsap_git_discard_hunk(wsap_git *repo, const char *path,
     return apply_indexed_hunk(repo, path, false, hunk_index, false, true);
 }
 
-wsap_git_err wsap_git_restore_file(wsap_git *repo, const char *path)
+wsap_git_err wsap_git_list_changes(wsap_git *repo, bool untracked, struct wsap_git_changes *out)
 {
-    if (!repo || !path)
-        return WSAP_GIT_ERR_INVALID;
-    char *path_copy = dup_str(path);
-    if (!path_copy)
-        return WSAP_GIT_ERR_NOMEM;
-    char *paths[] = { path_copy };
-    git_checkout_options opts;
-    (void)git_checkout_options_init(&opts, GIT_CHECKOUT_OPTIONS_VERSION);
-    opts.checkout_strategy = GIT_CHECKOUT_FORCE;
-    opts.paths.strings = paths;
-    opts.paths.count = 1;
-    int rc = git_checkout_index(repo->repo, NULL, &opts);
-    free(path_copy);
-    if (rc != 0)
-        return git2_err(repo, rc);
-    set_err(repo, NULL);
-    return WSAP_GIT_OK;
-}
-
-wsap_git_err wsap_git_restore_tracked(wsap_git *repo)
-{
-    if (!repo)
-        return WSAP_GIT_ERR_INVALID;
-    git_checkout_options opts;
-    (void)git_checkout_options_init(&opts, GIT_CHECKOUT_OPTIONS_VERSION);
-    opts.checkout_strategy = GIT_CHECKOUT_FORCE;
-    int rc = git_checkout_index(repo->repo, NULL, &opts);
-    if (rc != 0)
-        return git2_err(repo, rc);
-    set_err(repo, NULL);
-    return WSAP_GIT_OK;
-}
-
-wsap_git_err wsap_git_trash_untracked(wsap_git *repo)
-{
-    if (!repo || !repo->workdir)
-        return WSAP_GIT_ERR_INVALID;
-    git_status_options opts;
-    (void)git_status_options_init(&opts, GIT_STATUS_OPTIONS_VERSION);
-    opts.show = GIT_STATUS_SHOW_WORKDIR_ONLY;
-    opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-                 GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
-    git_status_list *list = NULL;
-    int rc = git_status_list_new(&list, repo->repo, &opts);
-    if (rc != 0)
-        return git2_err(repo, rc);
-
-    size_t n = git_status_list_entrycount(list);
+    if (!out) return WSAP_GIT_ERR_INVALID;
+    *out = (struct wsap_git_changes){0};
+    if (!repo || !repo->workdir) return WSAP_GIT_ERR_INVALID;
+    git_diff_options opts;
+    (void)git_diff_options_init(&opts, GIT_DIFF_OPTIONS_VERSION);
+    opts.flags = GIT_DIFF_INCLUDE_TYPECHANGE | GIT_DIFF_IGNORE_SUBMODULES;
+    if (untracked)
+        opts.flags |= GIT_DIFF_INCLUDE_UNTRACKED | GIT_DIFF_RECURSE_UNTRACKED_DIRS;
+    git_index *index = NULL;
+    git_diff *diff = NULL;
+    int rc = open_current_index(repo, &index);
+    if (rc == 0) rc = git_diff_index_to_workdir(&diff, repo->repo, index, &opts);
+    git_index_free(index);
+    if (rc != 0) return git2_err(repo, rc);
+    size_t total = git_diff_num_deltas(diff);
     wsap_git_err err = WSAP_GIT_OK;
-    for (size_t i = 0; i < n; i++) {
-        const git_status_entry *se = git_status_byindex(list, i);
-        if (!se || !(se->status & GIT_STATUS_WT_NEW) || !se->index_to_workdir)
-            continue;
-        const char *rel = se->index_to_workdir->new_file.path;
+    if (total && !(out->paths = calloc(total, sizeof(*out->paths)))) err = WSAP_GIT_ERR_NOMEM;
+    out->version = editor_file_hash(repo->workdir, strlen(repo->workdir));
+    for (size_t i = 0; err == WSAP_GIT_OK && i < total; ++i) {
+        const git_diff_delta *delta = git_diff_get_delta(diff, i);
+        if (untracked ? delta->status != GIT_DELTA_UNTRACKED
+                      : (delta->status != GIT_DELTA_MODIFIED && delta->status != GIT_DELTA_DELETED &&
+                         delta->status != GIT_DELTA_TYPECHANGE)) continue;
+        const char *rel = delta->new_file.path;
         if (!is_safe_relpath(rel)) {
             err = WSAP_GIT_ERR_INVALID;
-            set_err(repo, "Refused to remove unsafe untracked path");
             break;
         }
-        size_t full_len = strlen(repo->workdir) + 1 + strlen(rel) + 1;
-        char *full = malloc(full_len);
-        if (!full) {
+        /* A nested repository can appear as one untracked directory. Never
+         * expand it into a recursive operation on unreviewed files. */
+        if (rel[strlen(rel) - 1] == '/' || delta->new_file.mode == GIT_FILEMODE_COMMIT ||
+            delta->old_file.mode == GIT_FILEMODE_COMMIT) continue;
+        if (!(out->paths[out->count] = dup_str(rel))) {
             err = WSAP_GIT_ERR_NOMEM;
             break;
         }
-        snprintf(full, full_len, "%s/%s", repo->workdir, rel);
-        if (!remove_tree_recursive(full)) {
-            err = WSAP_GIT_ERR_IO;
-            set_err(repo, strerror(errno));
-        }
-        free(full);
-        if (err != WSAP_GIT_OK)
-            break;
+        ++out->count;
+        out->version ^= editor_file_hash((const char *)delta->old_file.id.id,
+                                         sizeof(delta->old_file.id.id));
+        out->version ^= ((uint64_t)delta->old_file.mode << 32) | delta->new_file.mode;
+        hash_file_state(&out->version, repo->workdir, rel);
     }
-
-    git_status_list_free(list);
-    if (err == WSAP_GIT_OK)
-        set_err(repo, NULL);
+    git_diff_free(diff);
+    if (err != WSAP_GIT_OK) wsap_git_changes_clear(out);
     return err;
+}
+
+wsap_git_err wsap_git_restore_files(wsap_git *repo, char **paths, size_t count)
+{
+    if (!repo || !repo->workdir || !paths || !count) return WSAP_GIT_ERR_INVALID;
+    git_index *index = NULL;
+    int rc = open_current_index(repo, &index);
+    if (rc != 0) return git2_err(repo, rc);
+    for (size_t i = 0; i < count; ++i) {
+        strbuf target = {0};
+        struct stat st;
+        bool valid = is_safe_relpath(paths[i]) && git_index_get_bypath(index, paths[i], 0) &&
+                     sb_append_str(&target, repo->workdir) && sb_append_str(&target, "/") &&
+                     sb_append_str(&target, paths[i]) &&
+                     (lstat(target.data, &st) == 0 ? S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)
+                                                   : errno == ENOENT);
+        sb_free(&target);
+        if (!valid) {
+            set_err(repo, "A reviewed path no longer names a tracked file");
+            git_index_free(index);
+            return WSAP_GIT_ERR_NOT_FOUND;
+        }
+    }
+    git_checkout_options opts;
+    (void)git_checkout_options_init(&opts, GIT_CHECKOUT_OPTIONS_VERSION);
+    /* A zero-length pathspec means every file. A filename can contain Git
+     * pattern syntax, so each entry must be an exact path. */
+    opts.checkout_strategy = GIT_CHECKOUT_FORCE | GIT_CHECKOUT_DISABLE_PATHSPEC_MATCH;
+    opts.paths.strings = paths;
+    opts.paths.count = count;
+    rc = git_checkout_index(repo->repo, index, &opts);
+    git_index_free(index);
+    if (rc != 0) return git2_err(repo, rc);
+    set_err(repo, NULL);
+    return WSAP_GIT_OK;
+}
+
+wsap_git_err wsap_git_restore_file(wsap_git *repo, const char *path)
+{
+    if (!path) return WSAP_GIT_ERR_INVALID;
+    char *copy = dup_str(path);
+    if (!copy) return WSAP_GIT_ERR_NOMEM;
+    wsap_git_err result = wsap_git_restore_files(repo, &copy, 1);
+    free(copy);
+    return result;
 }
 
 wsap_git_err wsap_git_commit(wsap_git *repo, const char *message, bool amend,
@@ -2822,10 +2807,10 @@ wsap_git_err wsap_git_discard_hunk(wsap_git *r, const char *p, size_t i)
 { (void)r; (void)p; (void)i; return WSAP_GIT_ERR_UNSUPPORTED; }
 wsap_git_err wsap_git_restore_file(wsap_git *r, const char *p)
 { (void)r; (void)p; return WSAP_GIT_ERR_UNSUPPORTED; }
-wsap_git_err wsap_git_restore_tracked(wsap_git *r)
-{ (void)r; return WSAP_GIT_ERR_UNSUPPORTED; }
-wsap_git_err wsap_git_trash_untracked(wsap_git *r)
-{ (void)r; return WSAP_GIT_ERR_UNSUPPORTED; }
+wsap_git_err wsap_git_list_changes(wsap_git *r, bool u, struct wsap_git_changes *out)
+{ (void)r; (void)u; if (out) *out = (struct wsap_git_changes){0}; return WSAP_GIT_ERR_UNSUPPORTED; }
+wsap_git_err wsap_git_restore_files(wsap_git *r, char **p, size_t n)
+{ (void)r; (void)p; (void)n; return WSAP_GIT_ERR_UNSUPPORTED; }
 wsap_git_err wsap_git_commit(wsap_git *r, const char *m, bool a, char h[41])
 { (void)r; (void)m; (void)a; if (h) h[0] = '\0'; return WSAP_GIT_ERR_UNSUPPORTED; }
 wsap_git_err wsap_git_blame_load(wsap_git *r, const char *p, const char *rev, wsap_git_blame_source **s)

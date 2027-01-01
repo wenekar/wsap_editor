@@ -2032,6 +2032,71 @@ static void test_git_selection(const char *root)
     wsap_ide_destroy(&ide);
 }
 
+static void test_git_discard_commands(const char *root)
+{
+    char repo[PATH_MAX], file[PATH_MAX], added[PATH_MAX], nested[PATH_MAX], folder[PATH_MAX];
+    init_git_fixture(root, "discard-commands", repo, file);
+    test_path_join(added, sizeof(added), repo, "draft.txt");
+    test_path_join(folder, sizeof(folder), repo, "notes");
+    test_mkdir_p(folder);
+    test_path_join(nested, sizeof(nested), folder, "nested.txt");
+    test_write_string(added, "first\n");
+    test_write_string(nested, "second\n");
+    wsap_ide ide;
+    assert(wsap_ide_init(&ide, false));
+    ide.settings.lsp_enabled = false;
+    wui_tk_surface surface;
+    wui_tk_font_session *fonts = show_panel_surface(&ide, &surface, (wui_tk_vec2i){1220, 760});
+    wsap_ide_open_folder(&ide, repo);
+    assert(wsap_ide_open_file(&ide, file, 1, 1));
+    wsap_ide_focus_dock_panel(&ide, WSAP_PANEL_GIT);
+    press_key(&surface, WUI_TK_UI_KEY_DOWN, 0);
+    assert_git_selection(&ide, "example.txt", false);
+
+    press_ctrl(&surface, 'g');
+    press_key(&surface, WUI_TK_UI_KEY_BACKSPACE, WUI_TK_UI_MOD_SHIFT);
+    assert(ide.modal_kind == WSAP_MODAL_PROMPT);
+    assert_git_file(added, "first\n");
+    assert_git_file(nested, "second\n");
+    assert(find_widget_containing(ide.modal_list, "notes/nested.txt"));
+    wsap_modals_close(&ide);
+    assert_git_file(added, "first\n");
+    assert_git_file(nested, "second\n");
+
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_GIT_TRASH_UNTRACKED_FILES, NULL));
+    test_write_string(nested, "changed after review\n");
+    assert(wsap_modals_confirm(&ide, false));
+    assert_git_file(nested, "changed after review\n");
+    assert_git_file(added, "first\n");
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_GIT_TRASH_UNTRACKED_FILES, NULL));
+    assert(wsap_modals_confirm(&ide, false));
+    assert(access(added, F_OK) != 0 && access(nested, F_OK) != 0);
+#ifndef _WIN32
+    char trash[PATH_MAX];
+    test_path_join(trash, sizeof(trash), root, "data/Trash/files/draft.txt");
+    assert_git_file(trash, "first\n");
+    test_path_join(trash, sizeof(trash), root, "data/Trash/files/nested.txt");
+    assert_git_file(trash, "changed after review\n");
+#endif
+    assert_git_file(file, "base\nmodified\n");
+
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_GIT_RESTORE_TRACKED_FILES, NULL));
+    assert(ide.modal_kind == WSAP_MODAL_PROMPT);
+    wsap_modals_close(&ide);
+    assert_git_file(file, "base\nmodified\n");
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_GIT_RESTORE_TRACKED_FILES, NULL));
+    assert(wsap_git_stage_file(ide.git, "example.txt") == WSAP_GIT_OK);
+    test_write_string(file, "modified after staging\n");
+    assert(wsap_modals_confirm(&ide, false));
+    assert_git_file(file, "modified after staging\n");
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_GIT_RESTORE_TRACKED_FILES, NULL));
+    assert(wsap_modals_confirm(&ide, false));
+    assert_git_file(file, "base\nmodified\n");
+    assert(wui_tk_surface_finish(&surface));
+    wsap_ide_destroy(&ide);
+    wui_tk_font_done_session(fonts);
+}
+
 static void test_git_discard(const char *root)
 {
     char repo[PATH_MAX], file[PATH_MAX], other[PATH_MAX], second[PATH_MAX];
@@ -3110,6 +3175,7 @@ int main(void)
     test_git_panel_scrolls_wide_rows(root);
 #ifdef WSAP_HAS_LIBGIT2
     test_git_history_and_close(root);
+    test_git_discard_commands(root);
     test_git_discard(root);
     test_git_keyboard(root);
     test_git_jump_history(root);

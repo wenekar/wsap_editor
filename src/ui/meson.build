@@ -11,6 +11,7 @@ ui_src = files(
     'editor/vim.c',
     'font/picker.c',
     'git/blame.c',
+    'git/discard.c',
     'git/history.c',
     'icons/icons.c',
     'inline_changes.c',

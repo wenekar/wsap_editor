@@ -237,13 +237,25 @@ wsap_git_err wsap_git_discard_hunk(wsap_git *repo, const char *path,
 /* Restores repository-relative path in the working tree from the index. */
 wsap_git_err wsap_git_restore_file(wsap_git *repo, const char *path);
 
-/* Restores all tracked files in the working tree from the index. */
-wsap_git_err wsap_git_restore_tracked(wsap_git *repo);
+/* Paths relative to one working tree and a version for reviewing the set.
+ * The caller releases the list with wsap_git_changes_clear. */
+struct wsap_git_changes {
+    char **paths;
+    size_t count;
+    uint64_t version;
+};
 
-/* Deletes untracked files and empty directories reported by Git status inside
- * the repository working directory. Rejects paths that escape the working
- * directory. */
-wsap_git_err wsap_git_trash_untracked(wsap_git *repo);
+/* Lists untracked files or unstaged tracked changes, without collapsing
+ * renames. Excludes ignored entries, submodules and unresolved conflicts.
+ * Initializes out even on failure. */
+wsap_git_err wsap_git_list_changes(wsap_git *repo, bool untracked, struct wsap_git_changes *out);
+
+/* Releases the paths and zeroes changes. Accepts NULL. */
+void wsap_git_changes_clear(struct wsap_git_changes *changes);
+
+/* Restores the specified literal paths from the index. Refuses an empty set.
+ * The caller must verify that the user still approves these changes. */
+wsap_git_err wsap_git_restore_files(wsap_git *repo, char **paths, size_t count);
 
 /* Creates a commit from the current index using message. When amend is true,
  * amends HEAD instead of creating a child commit. If out_hash is non-NULL,

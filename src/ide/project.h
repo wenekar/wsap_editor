@@ -155,6 +155,11 @@ bool wsap_project_delete_permanent(wsap_project *proj, const char *path);
  * matching metadata. Returns false on cancellation, move, or refresh failure. */
 bool wsap_project_trash(wsap_project *proj, const char *path);
 
+/* Moves the supplied repository-relative file names to Trash, stopping at
+ * the first error or directory. Returns the number moved and refreshes the
+ * tree once. The caller supplies validated relative paths. */
+size_t wsap_project_trash_files(wsap_project *proj, const char *root, char *const *paths, size_t count);
+
 /* Records the identity and path of an existing item for a move on paste.
  * Returns false on a lookup or allocation failure. */
 bool wsap_project_clipboard_cut(wsap_project *proj, const char *path);

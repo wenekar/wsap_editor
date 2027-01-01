@@ -4,6 +4,7 @@
 #endif
 
 #include "ide/git.h"
+#include "ide/project.h"
 #include "platform/path.h"
 
 #include <assert.h>
@@ -171,6 +172,34 @@ static void select_lines(wsap_git *repo, bool staged, struct wsap_diff_lines lin
     if (err) fprintf(stderr, "Apply lines failed %d (%s)\n", err, wsap_git_last_error(repo));
     assert(!err);
     wsap_diff_clear(&diff);
+}
+
+static void test_restore_literal_paths(const char *root)
+{
+    char dir[PATH_MAX], literal[PATH_MAX], similar[PATH_MAX];
+    test_path_join(dir, sizeof(dir), root, "literal-restore");
+    test_mkdir_p(dir);
+    test_git_init(dir);
+    test_path_join(literal, sizeof(literal), dir, "[a].txt");
+    test_path_join(similar, sizeof(similar), dir, "a.txt");
+    test_write_string(literal, "tracked\n");
+    test_write_string(similar, "similar\n");
+    wsap_git *repo = NULL;
+    assert(wsap_git_open(dir, &repo) == WSAP_GIT_OK);
+    assert(wsap_git_stage_all(repo) == WSAP_GIT_OK);
+    test_write_string(literal, "change\n");
+    test_write_string(similar, "keep me\n");
+    assert(wsap_git_restore_file(repo, "[a].txt") == WSAP_GIT_OK);
+    char *a = read_file(literal), *b = read_file(similar);
+    assert(!strcmp(a, "tracked\n") && !strcmp(b, "keep me\n"));
+    free(a);
+    free(b);
+    assert(unlink(literal) == 0);
+    test_mkdir_p(literal);
+    assert(wsap_git_restore_file(repo, "[a].txt") != WSAP_GIT_OK);
+    struct stat st;
+    assert(stat(literal, &st) == 0 && S_ISDIR(st.st_mode));
+    wsap_git_close(repo);
 }
 
 static void test_line_staging(const char *root)
@@ -589,7 +618,7 @@ int main(void)
     assert(!strcmp(blame.hash, h1));
     wsap_git_blame_free(&blame);
 
-    /* Unstage, stage_all, unstage_all, restore, trash_untracked. */
+    /* Restore and move only the untracked files listed for review. */
     assert(wsap_git_unstage_file(repo, "hello.txt") == WSAP_GIT_OK);
     test_write_string(f2, "temp\n");
     assert(wsap_git_blame_file(repo, "scratch.tmp", 1, &blame) == WSAP_GIT_ERR_NOT_FOUND);
@@ -599,7 +628,14 @@ int main(void)
     char *restored = read_file(f1);
     assert(strcmp(restored, "line1\nline2\nline3\n") == 0);
     free(restored);
-    assert(wsap_git_trash_untracked(repo) == WSAP_GIT_OK);
+    struct wsap_git_changes changes;
+    assert(wsap_git_list_changes(repo, true, &changes) == WSAP_GIT_OK);
+    assert(changes.count == 1 && !strcmp(changes.paths[0], "scratch.tmp"));
+    wsap_project *project = wsap_project_create();
+    assert(project && wsap_project_add_root(project, workdir));
+    assert(wsap_project_trash_files(project, workdir, changes.paths, changes.count) == changes.count);
+    wsap_project_destroy(project);
+    wsap_git_changes_clear(&changes);
     assert(access(f2, F_OK) != 0);
 
     /* Second commit + amend + blame + log. */
@@ -693,7 +729,10 @@ int main(void)
     char *after_pop = read_file(f1);
     assert(strcmp(after_pop, "line1\nstashed\nline3\n") == 0);
     free(after_pop);
-    assert(wsap_git_restore_tracked(repo) == WSAP_GIT_OK);
+    assert(wsap_git_list_changes(repo, false, &changes) == WSAP_GIT_OK && changes.count > 0);
+    assert(wsap_git_restore_files(repo, changes.paths, 0) == WSAP_GIT_ERR_INVALID);
+    assert(wsap_git_restore_files(repo, changes.paths, changes.count) == WSAP_GIT_OK);
+    wsap_git_changes_clear(&changes);
 
     /* Worktrees. */
     assert(wsap_git_add_worktree(repo, "wt1", wt_dir, NULL) == WSAP_GIT_OK);
@@ -793,6 +832,7 @@ int main(void)
     test_file_history(root);
     test_file_diff(root);
     test_line_staging(root);
+    test_restore_literal_paths(root);
     test_audit_edges(root, repo);
 
     wsap_git_close(repo);

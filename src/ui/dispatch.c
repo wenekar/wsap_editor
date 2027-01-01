@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "ui/dispatch.h"
+#include "ui/git/discard.h"
 #include "ui/lsp/edits.h"
 #include "ui/debug.h"
 #include "ui/python/python.h"
@@ -4042,30 +4043,8 @@ bool wsap_dispatch_action(wsap_ide *ide, wsap_action_id id, const char *arg_json
         return true;
     }
     case WSAP_ACT_GIT_RESTORE_TRACKED_FILES:
-        if (!ide->git) {
-            wsap_ide_show_toast(ide, "No Git repository open", NULL);
-        } else {
-            wsap_git_err err = wsap_git_restore_tracked(ide->git);
-            if (err == WSAP_GIT_OK) {
-                wsap_ide_show_toast(ide, "Restored tracked files", NULL);
-                wsap_panels_git_refresh(ide, id);
-            } else {
-                git_toast_err(ide, "Restore tracked failed", err);
-            }
-        }
-        return true;
     case WSAP_ACT_GIT_TRASH_UNTRACKED_FILES:
-        if (!ide->git) {
-            wsap_ide_show_toast(ide, "No Git repository open", NULL);
-        } else {
-            wsap_git_err err = wsap_git_trash_untracked(ide->git);
-            if (err == WSAP_GIT_OK) {
-                wsap_ide_show_toast(ide, "Removed untracked files", NULL);
-                wsap_panels_git_refresh(ide, WSAP_ACT_NONE);
-            } else {
-                git_toast_err(ide, "Trash untracked failed", err);
-            }
-        }
+        wsap_git_review_discard(ide, id == WSAP_ACT_GIT_TRASH_UNTRACKED_FILES);
         return true;
     case WSAP_ACT_GIT_OPEN_MODIFIED_FILES:
         if (!ide->git) {

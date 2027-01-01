@@ -1369,7 +1369,7 @@ static int reserve_trash_entry(const char *base, char **dest, char **info)
     return fd;
 }
 #endif
-bool wsap_project_trash(wsap_project *proj, const char *path)
+static bool trash_entry(wsap_project *proj, const char *path)
 {
     if (!proj) return false;
     char *entry = wsap_project_absolute_entry_path(path);
@@ -1405,7 +1405,29 @@ bool wsap_project_trash(wsap_project *proj, const char *path)
 #endif
     if (moved) forget_paths(proj, entry, false);
     free(entry);
-    return moved && wsap_project_refresh(proj);
+    return moved;
+}
+
+bool wsap_project_trash(wsap_project *proj, const char *path)
+{
+    return trash_entry(proj, path) && wsap_project_refresh(proj);
+}
+
+size_t wsap_project_trash_files(wsap_project *proj, const char *root, char *const *paths, size_t count)
+{
+    if (!proj || !root || !paths) return 0;
+    size_t done = 0;
+    while (done < count) {
+        char *path = path_join(root, paths[done]);
+        struct stat st;
+        bool moved = path && lstat(path, &st) == 0 && (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) &&
+                     trash_entry(proj, path);
+        free(path);
+        if (!moved) break;
+        ++done;
+    }
+    if (done) wsap_project_refresh(proj);
+    return done;
 }
 
 static bool set_clipboard(wsap_project *proj, const char *path, bool cut)
