@@ -357,20 +357,20 @@ bool vim_find_char(const struct editor_text *text, uint64_t off, char target, bo
     return true;
 }
 
-/* Copies the text around off. Stores the offset of the copy. */
-static char *copy_window(const struct editor_text *text, uint64_t off, uint64_t *start, size_t *length)
+/* Copies the text around off. Clamps off to the text and stores it back. */
+static char *copy_window(const struct editor_text *text, uint64_t *off, uint64_t *start, size_t *length)
 {
     uint64_t total = editor_text_length(text);
-    if (off > total) off = total;
-    *start = off > PAIR_WINDOW ? off - PAIR_WINDOW : 0u;
-    return vim_copy(text, *start, total - off > PAIR_WINDOW ? off + PAIR_WINDOW : total, length);
+    if (*off > total) *off = total;
+    *start = *off > PAIR_WINDOW ? *off - PAIR_WINDOW : 0u;
+    return vim_copy(text, *start, total - *off > PAIR_WINDOW ? *off + PAIR_WINDOW : total, length);
 }
 
 bool vim_match_bracket(const struct editor_text *text, uint64_t off, uint64_t *out)
 {
     uint64_t start;
     size_t length, match = 0u;
-    char *bytes = copy_window(text, off, &start, &length);
+    char *bytes = copy_window(text, &off, &start, &length);
     if (!bytes) return false;
     size_t at = (size_t)(off - start);
     while (at < length && bytes[at] != '\n' && !is_any(bytes[at], "()[]{}")) at++;
@@ -388,7 +388,7 @@ bool vim_unmatched(const struct editor_text *text, uint64_t off, char bracket, u
     uint64_t start;
     size_t length;
     if (!count || !editor_delimiter_pair(bracket, &open, &close) || open == close) return false;
-    char *bytes = copy_window(text, off, &start, &length);
+    char *bytes = copy_window(text, &off, &start, &length);
     if (!bytes) return false;
     size_t at = (size_t)(off - start), depth = 0u;
     bool forward = bracket == close, found = false;
@@ -646,7 +646,7 @@ static bool bracket_object(const struct editor_text *text, uint64_t off, char ki
     if (!editor_delimiter_pair(kind, &open_char, &close_char)) return false;
     uint64_t start, open, close;
     size_t length;
-    char *bytes = copy_window(text, off, &start, &length);
+    char *bytes = copy_window(text, &off, &start, &length);
     if (!bytes || !length) {
         free(bytes);
         return false;
@@ -710,7 +710,7 @@ static bool argument_object(const struct editor_text *text, uint64_t off, bool a
 {
     uint64_t start;
     size_t length;
-    char *bytes = copy_window(text, off, &start, &length);
+    char *bytes = copy_window(text, &off, &start, &length);
     if (!bytes) return false;
     size_t cursor = (size_t)(off - start), open = cursor, depth = 0u;
     bool found = false;
@@ -770,7 +770,7 @@ static bool tag_object(const struct editor_text *text, uint64_t off, bool around
     struct tag { size_t name, name_length, start, end; } stack[256];
     uint64_t start;
     size_t length, depth = 0u;
-    char *bytes = copy_window(text, off, &start, &length);
+    char *bytes = copy_window(text, &off, &start, &length);
     if (!bytes) return false;
     size_t cursor = (size_t)(off - start);
     bool found = false;

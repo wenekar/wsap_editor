@@ -2390,6 +2390,8 @@ struct wsap_vim_result wsap_vim_handle_keys(struct wsap_vim_state *v,
     }
     for (size_t i = 0u; i < WSAP_VIM_MARK_COUNT; ++i)
         if (v->mark_offsets[i] > total) v->mark_offsets[i] = total;
+    if (v->visual_anchor > total) v->visual_anchor = total;
+    if (v->visual_head > total) v->visual_head = total;
     for (size_t i = 0u; i < count; ++i) {
         uint64_t *at = all.offsets + AT_COUNT * i;
         if (items[i].anchor > total) items[i].anchor = total;

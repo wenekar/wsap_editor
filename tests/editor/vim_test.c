@@ -1345,6 +1345,49 @@ static void test_fragmented_motions(void)
     editor_text_destroy(text);
 }
 
+static void test_copy_window_bounds(void)
+{
+    struct editor_text *text = editor_text_create();
+    assert(text && editor_text_set(text, "()", 2));
+    struct vim_range range;
+    uint64_t match = 0;
+    const uint64_t offsets[] = {4u, UINT64_MAX};
+    for (size_t i = 0u; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+        uint64_t off = offsets[i];
+        assert(!vim_object(text, NULL, off, 'b', false, 1, &range));
+        assert(!vim_object(text, NULL, off, 'b', true, 1, &range));
+        assert(!vim_object(text, NULL, off, 'a', false, 1, &range));
+        assert(!vim_object(text, NULL, off, 't', false, 1, &range));
+        assert(!vim_unmatched(text, off, '(', 1, &match));
+        assert(!vim_unmatched(text, off, ')', 1, &match));
+        assert(!vim_match_bracket(text, off, &match));
+    }
+    assert(vim_object(text, NULL, 0u, 'b', true, 1, &range));
+    assert(range.start == 0u && range.end == 2u);
+    assert(vim_match_bracket(text, 0u, &match) && match == 1u);
+    editor_text_destroy(text);
+
+    /* Stale visual endpoints clamp when the document shrinks. */
+    const char *keys[] = {"vib", "vi(", "va("};
+    for (size_t i = 0u; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        struct wsap_vim_state v;
+        wsap_vim_init(&v);
+        wsap_vim_set_enabled(&v, true);
+        struct editor_document *doc = editor_document_create();
+        struct wsap_cursor sel;
+        set_doc(doc, &sel, "abc (def) ghi");
+        send_str(&v, doc, &sel, "v$");
+        assert(v.mode == WSAP_VIM_VISUAL && v.visual_head > 2u);
+        assert(editor_document_replace(doc, 0u, editor_text_length(editor_document_text(doc)), "()", 2u));
+        send_str(&v, doc, &sel, keys[i]);
+        uint64_t total = editor_text_length(editor_document_text(doc));
+        assert(sel.anchor <= total && sel.head <= total);
+        assert(v.visual_anchor <= total && v.visual_head <= total);
+        wsap_vim_destroy(&v);
+        editor_document_destroy(doc);
+    }
+}
+
 static void test_edge_cases(void)
 {
     /* Invalid UTF-8 lead byte must not swallow the following ASCII byte. */
@@ -1409,6 +1452,7 @@ int main(void)
     test_host_requests();
     test_chunk_boundaries();
     test_fragmented_motions();
+    test_copy_window_bounds();
     test_edge_cases();
     assert(!failed);
     printf("PASS: vim tests\n");
