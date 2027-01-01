@@ -43,14 +43,13 @@ int wsap_recording_fit_status(wsap_ide *ide, int width)
     return (int)((recording || compact ? 2.0f : 5.5f) * em) + 2 * padding + gap;
 }
 
-static void update_status(wsap_ide *ide)
+static void update_button(wsap_ide *ide)
 {
     if (!ide->status_recording) return;
     wui_tk_widget *widget = wui_tk_button_widget(ide->status_recording);
     wui_tk_session_stats stats = wui_tk_session_get_stats(ide->timing_session);
     wui_tk_widget_set_hidden(widget, !stats.capacity);
     if (!stats.capacity) return;
-    wsap_ide_sync_statusbar_width(ide, ide->chrome_width);
     bool saving = ide->recording_export != NULL;
     const char *name = saving ? "Saving performance recording" :
                        stats.recording ? "Stop and save performance recording" :
@@ -62,12 +61,20 @@ static void update_status(wsap_ide *ide)
     wui_tk_widget_set_disabled(widget, saving);
 }
 
+static void update_status(wsap_ide *ide, const char *message)
+{
+    update_button(ide);
+    /* A toast already updates the full status bar, including its width. */
+    if (message) wsap_ide_show_toast(ide, message, NULL);
+    else wsap_ide_sync_statusbar_width(ide, ide->chrome_width);
+}
+
 void wsap_recording_build_status(wsap_ide *ide)
 {
     ide->status_recording = wui_tk_button_new(ide->statusbar, "");
     if (!ide->status_recording) return;
     wui_tk_button_set_action_id(ide->status_recording, WSAP_ACT_DEV_STOP_AND_SAVE_PERFORMANCE_RECORDING);
-    update_status(ide);
+    update_status(ide, NULL);
 }
 
 void wsap_recording_start(wsap_ide *ide)
@@ -77,8 +84,7 @@ void wsap_recording_start(wsap_ide *ide)
         wsap_ide_show_toast(ide, "Could not start performance recording", NULL);
         return;
     }
-    update_status(ide);
-    wsap_ide_show_toast(ide, "Recording timings. Use the status bar to stop and save.", NULL);
+    update_status(ide, "Recording timings. Use the status bar to stop and save.");
 }
 
 static const char *recording_directory(void)
@@ -95,7 +101,6 @@ void wsap_recording_request_save(wsap_ide *ide, bool quit_after_save)
     if (ide->recording_export || ide->prompt_kind == WSAP_PROMPT_SAVE_RECORDING ||
         !wsap_recording_pending(ide)) return;
     wui_tk_session_stop(ide->timing_session);
-    update_status(ide);
     wui_tk_session_stats stats = wui_tk_session_get_stats(ide->timing_session);
     char summary[128];
     if (stats.dropped) {
@@ -105,7 +110,7 @@ void wsap_recording_request_save(wsap_ide *ide, bool quit_after_save)
         snprintf(summary, sizeof(summary), "Recording stopped. %zu %s ready to save.",
                  stats.count, stats.count == 1 ? "event" : "events");
     }
-    wsap_ide_show_toast(ide, summary, NULL);
+    update_status(ide, summary);
     char name[64] = "session.wui.json";
     time_t now = time(NULL);
     struct tm local;
@@ -146,7 +151,7 @@ bool wsap_recording_save(wsap_ide *ide, const char *path)
         atomic_init(&job->done, false);
         if (job->path && pthread_create(&job->thread, NULL, save_worker, job) == 0) {
             ide->recording_export = job;
-            update_status(ide);
+            update_status(ide, NULL);
             return true;
         }
         free(job->path);
@@ -182,8 +187,7 @@ bool wsap_recording_poll(wsap_ide *ide)
     }
     wsap_recording_join(ide);
     if (saved) wui_tk_session_clear(ide->timing_session);
-    update_status(ide);
-    wsap_ide_show_toast(ide, message, NULL);
+    update_status(ide, message);
     if (quit) wsap_ide_request_quit(ide);
     return true;
 }
@@ -193,8 +197,7 @@ static void discard(void *ud)
     wsap_ide *ide = ud;
     if (ide->recording_export) return;
     wui_tk_session_clear(ide->timing_session);
-    update_status(ide);
-    wsap_ide_show_toast(ide, "Discarded performance recording", NULL);
+    update_status(ide, "Discarded performance recording");
 }
 
 void wsap_recording_request_discard(wsap_ide *ide)

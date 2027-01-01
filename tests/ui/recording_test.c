@@ -148,9 +148,15 @@ static void test_save_retry(const char *root)
     wsap_ide ide;
     init(&ide);
     check_controls(&ide, false);
+    /* At this width the language label fits only when the recording button is hidden. */
+    assert(wsap_ide_open_new_file(&ide));
+    ide.chrome_width = 530;
+    wsap_ide_sync_statusbar_width(&ide, ide.chrome_width);
+    assert(ide.status_lang_btn && !wui_tk_widget_is_hidden(ide.status_lang_btn));
     bool overlay = ide.show_fps;
     palette(&ide, "dev::StartPerformanceRecording");
     check_controls(&ide, true);
+    assert(wui_tk_widget_is_hidden(ide.status_lang_btn));
     size_t count = record_frame(&ide);
     assert(wsap_dispatch_action(&ide, WSAP_ACT_DEV_START_PERFORMANCE_RECORDING, NULL));
     assert(wui_tk_session_get_stats(ide.timing_session).count == count);
@@ -193,7 +199,9 @@ static void test_save_retry(const char *root)
     assert(wsap_dispatch_action(&ide, WSAP_ACT_DEV_STOP_AND_SAVE_PERFORMANCE_RECORDING, NULL));
     assert(!strncmp(wui_tk_input_text(ide.modal_input), home, strlen(home)));
     submit(&ide, relative);
+    assert(wui_tk_widget_is_hidden(ide.status_lang_btn));
     finish(&ide);
+    assert(!wui_tk_widget_is_hidden(ide.status_lang_btn));
     assert(check_trace(path) == count);
     check_controls(&ide, false);
     assert(ide.show_fps == overlay && !ide.quit_requested);
@@ -204,7 +212,9 @@ static void test_save_retry(const char *root)
     assert(wui_tk_session_get_stats(ide.timing_session).recording);
     assert(wui_tk_session_get_stats(ide.timing_session).count == count);
     assert(wsap_dispatch_action(&ide, WSAP_ACT_DEV_DISCARD_PERFORMANCE_RECORDING, NULL));
+    assert(wui_tk_widget_is_hidden(ide.status_lang_btn));
     assert(wsap_modals_confirm(&ide, false));
+    assert(!wui_tk_widget_is_hidden(ide.status_lang_btn));
     check_controls(&ide, false);
     check_trace(path);
 
