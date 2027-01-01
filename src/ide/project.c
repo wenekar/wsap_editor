@@ -575,6 +575,22 @@ static bool copy_recursive(const char *src, const char *dst, copy_list *copied)
     return ok;
 }
 
+/* Across volumes the copy can take long enough for another program to
+ * change the source. Only remove the entries captured before copying. */
+static bool move_entry(const char *src, const char *dst, const copy_list *reviewed,
+                       bool *copy_complete)
+{
+    if (rename(src, dst) == 0) return true;
+    if (errno != EXDEV) return false;
+    copy_list snapshot = { .review = true };
+    bool copied = (reviewed || collect_tree(src, NULL, 0, &snapshot)) &&
+                  copy_recursive(src, dst, NULL);
+    if (copy_complete) *copy_complete = copied;
+    bool ok = copied && remove_copy(reviewed ? reviewed : &snapshot, false);
+    clear_copies(&snapshot);
+    return ok;
+}
+
 static bool path_is_same_or_descendant(const char *cand, const char *ancestor)
 {
     char *cand_real = realpath(cand, NULL);
@@ -1292,13 +1308,15 @@ struct wsap_removal *wsap_removal_prepare(const char *path, bool permanent)
     return removal;
 }
 
+static bool trash_entry(wsap_project *proj, const char *path, const copy_list *reviewed);
+
 bool wsap_removal_apply(wsap_project *proj, const struct wsap_removal *removal)
 {
     if (!proj || !removal || !removal->tree.count) return false;
     const copy_list *tree = &removal->tree;
     const char *path = tree->items[tree->count - 1].path;
     if (wsap_project_find_entry(proj, path) < 0) return false;
-    if (!removal->permanent) return tree_unchanged(tree) && wsap_project_trash(proj, path);
+    if (!removal->permanent) return trash_entry(proj, path, tree) && wsap_project_refresh(proj);
     if (!remove_copy(tree, false)) return false;
     forget_paths(proj, path, false);
     return wsap_project_refresh(proj);
@@ -1410,9 +1428,10 @@ static int reserve_trash_entry(const char *base, char **dest, char **info)
     return fd;
 }
 #endif
-static bool trash_entry(wsap_project *proj, const char *path)
+
+static bool trash_entry(wsap_project *proj, const char *path, const copy_list *reviewed)
 {
-    if (!proj) return false;
+    if (!proj || (reviewed && !tree_unchanged(reviewed))) return false;
     char *entry = wsap_project_absolute_entry_path(path);
     if (!entry || !path_exists(entry)) {
         free(entry);
@@ -1436,9 +1455,8 @@ static bool trash_entry(wsap_project *proj, const char *path)
     bool written = enc && dprintf(fd, "[Trash Info]\nPath=%s\nDeletionDate=%s\n", enc, ts) > 0;
     if (close(fd) != 0) written = false;
     free(enc);
-    bool moved = written && rename(entry, dest) == 0;
-    bool copied = !moved && written && errno == EXDEV && copy_recursive(entry, dest, NULL);
-    if (copied) moved = wsap_project_remove_tree(entry);
+    bool copied = false;
+    bool moved = written && move_entry(entry, dest, reviewed, &copied);
     /* A partial source removal can leave the complete copy only in Trash. */
     if (!moved && !copied) unlink(info);
     free(info);
@@ -1451,7 +1469,7 @@ static bool trash_entry(wsap_project *proj, const char *path)
 
 bool wsap_project_trash(wsap_project *proj, const char *path)
 {
-    return trash_entry(proj, path) && wsap_project_refresh(proj);
+    return trash_entry(proj, path, NULL) && wsap_project_refresh(proj);
 }
 
 size_t wsap_project_trash_files(wsap_project *proj, const char *root, char *const *paths, size_t count)
@@ -1462,7 +1480,7 @@ size_t wsap_project_trash_files(wsap_project *proj, const char *root, char *cons
         char *path = path_join(root, paths[done]);
         struct stat st;
         bool moved = path && lstat(path, &st) == 0 && (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) &&
-                     trash_entry(proj, path);
+                     trash_entry(proj, path, NULL);
         free(path);
         if (!moved) break;
         ++done;
@@ -1517,8 +1535,7 @@ bool wsap_project_clipboard_paste(wsap_project *proj,
             free(dst);
             return false;
         }
-        if (rename(src, dst) != 0 &&
-            (errno != EXDEV || !copy_recursive(src, dst, NULL) || !wsap_project_remove_tree(src))) {
+        if (!move_entry(src, dst, NULL, NULL)) {
             free(dst);
             return false;
         }
