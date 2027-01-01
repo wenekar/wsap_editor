@@ -146,15 +146,26 @@ bool editor_document_disk_changed(const struct editor_document *document);
  * `editor_document_journal_commit` removes it. */
 bool editor_document_journal_attach(struct editor_document *document,
                                     const char *path);
+/* Starts a private draft at a unique name derived from pattern, which must
+ * end in XXXXXX. Replaces an earlier draft only after the checkpoint succeeds.
+ * Saving or reloading removes the draft. */
+bool editor_document_start_draft(struct editor_document *document, const char *pattern);
+/* True while a private recovery draft is attached. */
+bool editor_document_has_draft(const struct editor_document *document);
 /* Closes the journal. Its file stays for the next start. */
 void editor_document_journal_detach(struct editor_document *document);
 /* Closes the journal and removes its file. */
 void editor_document_journal_commit(struct editor_document *document);
+/* Appends a selection to the attached journal. Returns false without one. */
 bool editor_document_journal_cursor(struct editor_document *document,
                                     uint64_t caret, uint64_t anchor);
 /* False when the journal stopped writing because of an error. */
 bool editor_document_journal_ok(const struct editor_document *document);
 
+/* Adopts the text of a successful replay and its path unless detached.
+ * On failure the caller retains ownership. Always destroy the replay result. */
+bool editor_document_take_recovery(struct editor_document *document,
+                                   struct editor_recovery *recovery);
 /* Restores the document from a journal. `caret` and `anchor` are optional.
  * The result is `EDITOR_JOURNAL_OK` when the document holds the text. */
 enum editor_journal_result editor_document_restore(struct editor_document *document,

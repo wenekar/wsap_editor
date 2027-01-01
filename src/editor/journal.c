@@ -8,12 +8,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/file.h>
+#endif
 
-#include "editor/array.h"
 #include "editor/encoding.h"
 #include "editor/text.h"
 
 #define EDITOR_JOURNAL_MAGIC "WSAPEDJ1"
+#define EDITOR_DRAFT_MAGIC "WSAPEDJ2"
 #define EDITOR_JOURNAL_MAGIC_SIZE 8
 /* The record header holds the kind, the payload length, and the checksum. */
 #define EDITOR_JOURNAL_RECORD_HEADER 9
@@ -22,6 +28,8 @@ enum editor_journal_kind {
     EDITOR_JOURNAL_SESSION = 1,
     EDITOR_JOURNAL_EDIT = 2,
     EDITOR_JOURNAL_CURSOR = 3,
+    EDITOR_JOURNAL_CHECKPOINT = 4,
+    EDITOR_JOURNAL_ENCODING = 5,
 };
 
 struct editor_journal {
@@ -51,179 +59,170 @@ static void write_u32(uint8_t *bytes, uint32_t value)
     bytes[3] = (uint8_t)(value >> 24);
 }
 
-/* The record checksum finds a torn write at the end of the journal. */
-static uint32_t journal_crc(const uint8_t *bytes, size_t length)
+static void write_u64(uint8_t *bytes, uint64_t value)
 {
-    uint32_t crc = 0xFFFFFFFFu;
+    write_u32(bytes, (uint32_t)value);
+    write_u32(bytes + 4, (uint32_t)(value >> 32));
+}
+
+/* CRC-32, reflected polynomial 0xEDB88320. A torn record ends replay. */
+static uint32_t update_crc(uint32_t crc, const uint8_t *bytes, size_t length)
+{
+    static const uint32_t table[16] = {
+        0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac,
+        0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
+        0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c,
+        0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c,
+    };
     for (size_t i = 0; i < length; i++) {
         crc ^= bytes[i];
-        for (int bit = 0; bit < 8; bit++)
-            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)-(int32_t)(crc & 1u));
+        crc = table[crc & 15u] ^ (crc >> 4);
+        crc = table[crc & 15u] ^ (crc >> 4);
     }
-    return ~crc;
+    return crc;
 }
 
-struct payload {
-    uint8_t *bytes;
-    size_t length;
-    size_t capacity;
-    bool ok;
-};
-
-static void payload_add(struct payload *payload, const void *bytes, size_t length)
-{
-    if (!payload->ok || length == 0)
-        return;
-    if (!bytes || length > SIZE_MAX - payload->length) {
-        payload->ok = false;
-        return;
-    }
-    size_t need = payload->length + length;
-    if (need > payload->capacity) {
-        size_t capacity = payload->capacity ? payload->capacity : 64;
-        while (capacity < need) {
-            if (capacity > SIZE_MAX / 2) {
-                payload->ok = false;
-                return;
-            }
-            capacity *= 2;
-        }
-        uint8_t *grown = realloc(payload->bytes, capacity);
-        if (!grown) {
-            payload->ok = false;
-            return;
-        }
-        payload->bytes = grown;
-        payload->capacity = capacity;
-    }
-    memcpy(payload->bytes + payload->length, bytes, length);
-    payload->length = need;
-}
-
-static void payload_u8(struct payload *payload, uint8_t value)
-{
-    payload_add(payload, &value, 1);
-}
-
-static void payload_u32(struct payload *payload, uint32_t value)
-{
-    uint8_t bytes[4];
-    write_u32(bytes, value);
-    payload_add(payload, bytes, sizeof(bytes));
-}
-
-static void payload_u64(struct payload *payload, uint64_t value)
-{
-    uint8_t bytes[8];
-    for (int i = 0; i < 8; i++)
-        bytes[i] = (uint8_t)(value >> (8 * i));
-    payload_add(payload, bytes, sizeof(bytes));
-}
-
-static void payload_free(struct payload *payload)
-{
-    free(payload->bytes);
-    *payload = (struct payload){0};
-}
-
+/* Most edits fit in one stack buffer and one write. A large paste or a
+ * checkpoint writes the borrowed bytes directly after the fixed fields. */
 static bool journal_write(struct editor_journal *journal, uint8_t kind,
-                          const struct payload *payload)
+                          const uint8_t *fields, size_t fixed,
+                          const char *bytes, size_t length)
 {
-    if (payload->length > UINT32_MAX ||
-        payload->length > SIZE_MAX - EDITOR_JOURNAL_RECORD_HEADER)
-        return false;
-    size_t size = EDITOR_JOURNAL_RECORD_HEADER + payload->length;
-    uint8_t *frame = malloc(size);
-    if (!frame)
-        return false;
+    uint8_t frame[256];
+    if (!journal || fixed > sizeof(frame) - EDITOR_JOURNAL_RECORD_HEADER ||
+        length > UINT32_MAX - fixed || (!bytes && length)) return false;
+    uint32_t crc = update_crc(UINT32_MAX, fields, fixed);
     frame[0] = kind;
-    write_u32(frame + 1, (uint32_t)payload->length);
-    write_u32(frame + 5, journal_crc(payload->bytes, payload->length));
-    if (payload->length)
-        memcpy(frame + EDITOR_JOURNAL_RECORD_HEADER, payload->bytes, payload->length);
-    bool ok = wsap_fd_write_all(journal->fd, frame, size);
-    free(frame);
-    return ok;
+    write_u32(frame + 1, (uint32_t)(fixed + length));
+    write_u32(frame + 5, ~update_crc(crc, (const uint8_t *)bytes, length));
+    memcpy(frame + EDITOR_JOURNAL_RECORD_HEADER, fields, fixed);
+    size_t used = EDITOR_JOURNAL_RECORD_HEADER + fixed;
+    if (length > sizeof(frame) - used)
+        return wsap_fd_write_all(journal->fd, frame, used) &&
+               wsap_fd_write_all(journal->fd, bytes, length);
+    if (length) memcpy(frame + used, bytes, length);
+    return wsap_fd_write_all(journal->fd, frame, used + length);
 }
 
 static bool journal_session_record(struct editor_journal *journal,
-                                   const struct editor_session *session)
+                                   const struct editor_session *session, const char *magic)
 {
-    size_t path_length = session->path ? strlen(session->path) : 0;
-    if (path_length > UINT32_MAX)
-        return false;
-    struct payload payload = { .ok = true };
-    payload_u8(&payload, session->base.present ? 1 : 0);
-    payload_u32(&payload, (uint32_t)path_length);
-    payload_u64(&payload, session->base_hash);
-    payload_u64(&payload, session->base.device);
-    payload_u64(&payload, session->base.inode);
-    payload_u64(&payload, session->base.size);
-    payload_u64(&payload, (uint64_t)session->base.mtime_ns);
-    if (path_length)
-        payload_add(&payload, session->path, path_length);
-    bool ok = payload.ok && journal_write(journal, EDITOR_JOURNAL_SESSION, &payload);
-    payload_free(&payload);
-    return ok;
+    size_t length = session->path ? strlen(session->path) : 0;
+    if (length > UINT32_MAX) return false;
+    uint8_t fields[45];
+    fields[0] = session->base.present ? 1 : 0;
+    write_u32(fields + 1, (uint32_t)length);
+    write_u64(fields + 5, session->base_hash);
+    write_u64(fields + 13, session->base.device);
+    write_u64(fields + 21, session->base.inode);
+    write_u64(fields + 29, session->base.size);
+    write_u64(fields + 37, (uint64_t)session->base.mtime_ns);
+    return wsap_fd_write_all(journal->fd, magic, EDITOR_JOURNAL_MAGIC_SIZE) &&
+           journal_write(journal, EDITOR_JOURNAL_SESSION, fields, sizeof(fields),
+                         session->path, length);
+}
+
+static bool lock_draft(int fd)
+{
+#ifdef _WIN32
+    /* Windows byte locks also deny reads. Reserve a byte beyond the data so
+     * the owner can open a second descriptor for replay. */
+    OVERLAPPED pos = { .OffsetHigh = 0x40000000 };
+    return LockFileEx((HANDLE)_get_osfhandle(fd), LOCKFILE_EXCLUSIVE_LOCK |
+                      LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &pos) != 0;
+#else
+    return fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && flock(fd, LOCK_EX | LOCK_NB) == 0;
+#endif
+}
+
+static struct editor_journal *own_journal(int fd, const char *path, bool created)
+{
+    if (fd < 0) return NULL;
+    struct editor_journal *journal = malloc(sizeof(*journal));
+    if (!journal || !(journal->path = strdup(path))) {
+        if (created) unlink(path);
+        close(fd);
+        free(journal);
+        return NULL;
+    }
+    journal->fd = fd;
+    return journal;
 }
 
 struct editor_journal *editor_journal_create(const char *path,
                                              const struct editor_session *session)
 {
-    if (!path || !session)
-        return NULL;
-    struct editor_journal *journal = calloc(1, sizeof(*journal));
-    if (!journal)
-        return NULL;
-    journal->fd = -1;
-    journal->path = strdup(path);
-    if (!journal->path) {
-        free(journal);
-        return NULL;
-    }
-    journal->fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (journal->fd < 0) {
-        free(journal->path);
-        free(journal);
-        return NULL;
-    }
-    if (!wsap_fd_write_all(journal->fd, EDITOR_JOURNAL_MAGIC, EDITOR_JOURNAL_MAGIC_SIZE) ||
-        !journal_session_record(journal, session) || !editor_journal_sync(journal)) {
+    if (!path || !session) return NULL;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    struct editor_journal *journal = own_journal(fd, path, true);
+    if (!journal) return NULL;
+    if (!journal_session_record(journal, session, EDITOR_JOURNAL_MAGIC) ||
+        !editor_journal_sync(journal)) {
         editor_journal_destroy(journal, true);
         return NULL;
     }
     return journal;
 }
 
+struct editor_journal *editor_journal_draft(char *pattern, const struct editor_session *session,
+                                            const char *text, size_t length,
+                                            struct editor_encoding_info encoding)
+{
+    if (!pattern || !session || (!text && length)) return NULL;
+    int fd = mkstemp(pattern);
+    struct editor_journal *journal = own_journal(fd, pattern, true);
+    if (!journal) return NULL;
+    uint8_t fields[] = { (uint8_t)encoding.encoding, encoding.bom };
+    if (!lock_draft(fd) || !journal_session_record(journal, session, EDITOR_DRAFT_MAGIC) ||
+        !journal_write(journal, EDITOR_JOURNAL_CHECKPOINT, fields, sizeof(fields), text, length)) {
+        editor_journal_destroy(journal, true);
+        return NULL;
+    }
+    return journal;
+}
+
+struct editor_journal *editor_journal_claim(const char *path)
+{
+    if (!path) return NULL;
+    int flags = O_RDWR | O_CLOEXEC;
+#ifndef _WIN32
+    flags |= O_NONBLOCK | O_NOFOLLOW;
+#endif
+    int fd = open(path, flags);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || !lock_draft(fd)) {
+        close(fd);
+        return NULL;
+    }
+    return own_journal(fd, path, false);
+}
+
 bool editor_journal_edit(struct editor_journal *journal, uint64_t offset,
                          uint64_t remove, const char *insert,
                          size_t insert_length)
 {
-    /* A delete has no inserted bytes, so `insert` can be NULL. */
-    if (!journal || (!insert && insert_length > 0))
-        return false;
-    struct payload payload = { .ok = true };
-    payload_u64(&payload, offset);
-    payload_u64(&payload, remove);
-    payload_u64(&payload, (uint64_t)insert_length);
-    if (insert_length)
-        payload_add(&payload, insert, insert_length);
-    bool ok = payload.ok && journal_write(journal, EDITOR_JOURNAL_EDIT, &payload);
-    payload_free(&payload);
-    return ok;
+    uint8_t fields[24];
+    write_u64(fields, offset);
+    write_u64(fields + 8, remove);
+    write_u64(fields + 16, insert_length);
+    return journal_write(journal, EDITOR_JOURNAL_EDIT, fields, sizeof(fields),
+                         insert, insert_length);
 }
 
 bool editor_journal_cursor(struct editor_journal *journal, uint64_t caret,
                            uint64_t anchor)
 {
-    if (!journal)
-        return false;
-    struct payload payload = { .ok = true };
-    payload_u64(&payload, caret);
-    payload_u64(&payload, anchor);
-    bool ok = payload.ok && journal_write(journal, EDITOR_JOURNAL_CURSOR, &payload);
-    payload_free(&payload);
-    return ok;
+    uint8_t fields[16];
+    write_u64(fields, caret);
+    write_u64(fields + 8, anchor);
+    return journal_write(journal, EDITOR_JOURNAL_CURSOR, fields, sizeof(fields), NULL, 0);
+}
+
+bool editor_journal_encoding(struct editor_journal *journal, struct editor_encoding_info encoding)
+{
+    uint8_t fields[] = { (uint8_t)encoding.encoding, encoding.bom };
+    return journal_write(journal, EDITOR_JOURNAL_ENCODING, fields, sizeof(fields), NULL, 0);
 }
 
 bool editor_journal_sync(struct editor_journal *journal)
@@ -241,48 +240,12 @@ void editor_journal_destroy(struct editor_journal *journal, bool remove)
 {
     if (!journal)
         return;
-    if (journal->fd >= 0)
-        close(journal->fd);
     if (remove && journal->path)
         unlink(journal->path);
+    if (journal->fd >= 0)
+        close(journal->fd);
     free(journal->path);
     free(journal);
-}
-
-struct reader {
-    const uint8_t *bytes;
-    size_t length;
-    size_t offset;
-    bool ok;
-};
-
-static const uint8_t *reader_take(struct reader *reader, size_t length)
-{
-    if (!reader->ok || length > reader->length - reader->offset) {
-        reader->ok = false;
-        return NULL;
-    }
-    const uint8_t *bytes = reader->bytes + reader->offset;
-    reader->offset += length;
-    return bytes;
-}
-
-static uint8_t reader_u8(struct reader *reader)
-{
-    const uint8_t *bytes = reader_take(reader, 1);
-    return bytes ? bytes[0] : 0;
-}
-
-static uint32_t reader_u32(struct reader *reader)
-{
-    const uint8_t *bytes = reader_take(reader, 4);
-    return bytes ? read_u32(bytes) : 0;
-}
-
-static uint64_t reader_u64(struct reader *reader)
-{
-    const uint8_t *bytes = reader_take(reader, 8);
-    return bytes ? read_u64(bytes) : 0;
 }
 
 struct record {
@@ -311,7 +274,7 @@ static bool next_record(const uint8_t *bytes, size_t length, size_t *offset,
         return false;
     }
     const uint8_t *payload = header + EDITOR_JOURNAL_RECORD_HEADER;
-    if (read_u32(header + 5) != journal_crc(payload, payload_length)) {
+    if (read_u32(header + 5) != ~update_crc(UINT32_MAX, payload, payload_length)) {
         *truncated = true;
         *offset = length;
         return false;
@@ -319,211 +282,169 @@ static bool next_record(const uint8_t *bytes, size_t length, size_t *offset,
     record->kind = header[0];
     record->payload = payload;
     record->length = payload_length;
-    *offset += EDITOR_JOURNAL_RECORD_HEADER + payload_length;
+    *offset += (size_t)EDITOR_JOURNAL_RECORD_HEADER + payload_length;
     return true;
 }
 
-struct replay_edit {
-    uint64_t offset;
-    uint64_t remove;
-    uint64_t insert_length;
-    const uint8_t *insert;
-};
-
-static bool read_session(const struct record *record, struct editor_session *session)
+static bool read_session(const struct record *record, struct editor_recovery *recovery)
 {
-    struct reader reader = {
-        .bytes = record->payload,
-        .length = record->length,
-        .ok = true,
-    };
-    uint8_t flags = reader_u8(&reader);
-    uint32_t path_length = reader_u32(&reader);
-    session->base_hash = reader_u64(&reader);
-    session->base.device = reader_u64(&reader);
-    session->base.inode = reader_u64(&reader);
-    session->base.size = reader_u64(&reader);
-    session->base.mtime_ns = (int64_t)reader_u64(&reader);
-    const uint8_t *path = path_length ? reader_take(&reader, path_length) : NULL;
-    if (!reader.ok || (path_length && !path))
+    const uint8_t *fields = record->payload;
+    if (record->kind != EDITOR_JOURNAL_SESSION || record->length < 45 || fields[0] > 1)
         return false;
-    session->base.present = (flags & 1u) != 0;
-    if (!path_length)
+    size_t length = read_u32(fields + 1);
+    if (length != record->length - 45 || memchr(fields + 45, 0, length))
+        return false;
+    recovery->base.present = fields[0] != 0;
+    recovery->base_hash = read_u64(fields + 5);
+    recovery->base.device = read_u64(fields + 13);
+    recovery->base.inode = read_u64(fields + 21);
+    recovery->base.size = read_u64(fields + 29);
+    recovery->base.mtime_ns = (int64_t)read_u64(fields + 37);
+    if (!length) return !recovery->base.present;
+    recovery->path = malloc(length + 1);
+    if (!recovery->path) return false;
+    memcpy(recovery->path, fields + 45, length);
+    recovery->path[length] = '\0';
+    return true;
+}
+
+static bool read_encoding(const struct record *record, struct editor_encoding_info *encoding)
+{
+    if (record->length < 2 || record->payload[0] > EDITOR_ENCODING_WINDOWS_1252 ||
+        record->payload[1] > 1) return false;
+    encoding->encoding = (enum editor_encoding)record->payload[0];
+    encoding->bom = record->payload[1] != 0;
+    return true;
+}
+
+static enum editor_journal_result load_base(struct editor_recovery *recovery, char **text)
+{
+    struct editor_file_state state = {0};
+    recovery->base_text_hash = editor_file_hash("", 0);
+    if (!recovery->base.present) {
+        if (recovery->checkpoint && recovery->path &&
+            (editor_file_state_get(recovery->path, &state) || errno != ENOENT))
+            return EDITOR_JOURNAL_BASE_CHANGED;
+        return EDITOR_JOURNAL_OK;
+    }
+    if (!editor_file_state_get(recovery->path, &state)) return EDITOR_JOURNAL_BASE_MISSING;
+    if (state.size != recovery->base.size || state.size > SIZE_MAX)
+        return EDITOR_JOURNAL_BASE_CHANGED;
+    size_t length;
+    char *raw = editor_file_read_limited(recovery->path, (size_t)state.size, &length, &state);
+    if (!raw) return errno == ENOMEM ? EDITOR_JOURNAL_ERROR : EDITOR_JOURNAL_BASE_MISSING;
+    if (editor_file_hash(raw, length) != recovery->base_hash) {
+        free(raw);
+        return EDITOR_JOURNAL_BASE_CHANGED;
+    }
+    /* Use the identity of the verified read for the next checked save. */
+    recovery->base = state;
+    recovery->saved_encoding = editor_encoding_detect(raw, length);
+    recovery->mark_ignored = length >= 3 && memcmp(raw, "\xEF\xBB\xBF", 3) == 0 &&
+                             recovery->saved_encoding.encoding != EDITOR_ENCODING_UTF8;
+    if (recovery->saved_encoding.encoding == EDITOR_ENCODING_UTF8 &&
+        !recovery->saved_encoding.bom) {
+        recovery->base_text_hash = recovery->base_hash;
+        recovery->base_length = length;
+        *text = raw;
+    } else {
+        *text = editor_encoding_decode(raw, length, recovery->saved_encoding,
+                                       &recovery->base_length, &recovery->lossy);
+        free(raw);
+        if (!*text) return EDITOR_JOURNAL_ERROR;
+        recovery->base_text_hash = editor_file_hash(*text, recovery->base_length);
+    }
+    return EDITOR_JOURNAL_OK;
+}
+
+static bool apply_record(struct editor_text *text, struct editor_recovery *recovery,
+                         const struct record *record)
+{
+    const uint8_t *fields = record->payload;
+    switch (record->kind) {
+    case EDITOR_JOURNAL_CURSOR:
+        if (record->length != 16) return false;
+        recovery->caret = read_u64(fields);
+        recovery->anchor = read_u64(fields + 8);
         return true;
-    session->path = malloc((size_t)path_length + 1);
-    if (!session->path)
+    case EDITOR_JOURNAL_ENCODING:
+        return record->length == 2 && read_encoding(record, &recovery->encoding);
+    case EDITOR_JOURNAL_EDIT:
+        if (record->length < 24 || read_u64(fields + 16) != record->length - 24)
+            return false;
+        if (!text) return true;
+        if (!editor_text_replace(text, read_u64(fields), read_u64(fields + 8),
+                                 (const char *)fields + 24, record->length - 24))
+            return false;
+        recovery->edits++;
+        return true;
+    default:
         return false;
-    memcpy(session->path, path, path_length);
-    session->path[path_length] = '\0';
-    return true;
+    }
 }
 
-static bool add_edit(struct replay_edit **edits, size_t *count, size_t *capacity,
-                     struct reader *reader, bool *oom)
+static enum editor_journal_result replay_records(const uint8_t *bytes, size_t length,
+                                                  struct editor_recovery *recovery)
 {
-    uint64_t offset = reader_u64(reader);
-    uint64_t remove = reader_u64(reader);
-    uint64_t insert_length = reader_u64(reader);
-    const uint8_t *insert = NULL;
-    if (insert_length) {
-        if (insert_length > reader->length - reader->offset) {
-            reader->ok = false;
-            return false;
+    size_t offset = EDITOR_JOURNAL_MAGIC_SIZE;
+    if (length < offset) return EDITOR_JOURNAL_NONE;
+    bool draft = memcmp(bytes, EDITOR_DRAFT_MAGIC, offset) == 0;
+    if (!draft && memcmp(bytes, EDITOR_JOURNAL_MAGIC, offset)) return EDITOR_JOURNAL_NONE;
+    struct record record;
+    if (!next_record(bytes, length, &offset, &record, &recovery->truncated) ||
+        !read_session(&record, recovery))
+        return EDITOR_JOURNAL_NONE;
+    if (draft) {
+        if (!next_record(bytes, length, &offset, &record, &recovery->truncated) ||
+            record.kind != EDITOR_JOURNAL_CHECKPOINT || !read_encoding(&record, &recovery->encoding))
+            return EDITOR_JOURNAL_NONE;
+        recovery->checkpoint = true;
+    }
+    char *base = NULL;
+    enum editor_journal_result result = load_base(recovery, &base);
+    if (result == EDITOR_JOURNAL_ERROR) return result;
+    if (result != EDITOR_JOURNAL_OK && draft) {
+        recovery->detached = true;
+        recovery->base = (struct editor_file_state){0};
+        recovery->base_hash = editor_file_hash("", 0);
+    }
+    if (!draft) recovery->encoding = recovery->saved_encoding;
+    /* A legacy journal with a changed base can still report its cursor. */
+    struct editor_text *text = NULL;
+    if (draft || result == EDITOR_JOURNAL_OK) {
+        text = editor_text_create();
+        bool ok = text && (draft ? editor_text_set(text, (const char *)record.payload + 2,
+                                                    record.length - 2)
+                                 : editor_text_set(text, base ? base : "", recovery->base_length));
+        free(base);
+        if (!ok) {
+            editor_text_destroy(text);
+            return EDITOR_JOURNAL_ERROR;
         }
-        insert = reader_take(reader, (size_t)insert_length);
     }
-    if (!reader->ok || (insert_length && !insert))
-        return false;
-    if (*count == SIZE_MAX ||
-        !wsap_array_grow((void **)edits, capacity, *count + 1, sizeof(**edits))) {
-        *oom = true;
-        return false;
+    while (next_record(bytes, length, &offset, &record, &recovery->truncated)) {
+        if (!apply_record(text, recovery, &record)) {
+            recovery->truncated = true;
+            break;
+        }
     }
-    (*edits)[*count] = (struct replay_edit){
-        .offset = offset,
-        .remove = remove,
-        .insert_length = insert_length,
-        .insert = insert,
-    };
-    (*count)++;
-    return true;
+    if (!text) return result;
+    recovery->text = editor_text_dup(text, &recovery->length);
+    editor_text_destroy(text);
+    return recovery->text ? EDITOR_JOURNAL_OK : EDITOR_JOURNAL_ERROR;
 }
 
 enum editor_journal_result editor_journal_replay(const char *path,
                                                  struct editor_recovery *recovery)
 {
-    if (!path || !recovery)
-        return EDITOR_JOURNAL_ERROR;
+    if (!recovery) return EDITOR_JOURNAL_ERROR;
     *recovery = (struct editor_recovery){0};
-    size_t length = 0;
+    if (!path) return EDITOR_JOURNAL_ERROR;
+    size_t length;
     char *bytes = editor_file_read(path, &length);
     if (!bytes)
         return errno == ENOENT ? EDITOR_JOURNAL_NONE : EDITOR_JOURNAL_ERROR;
-    if (length < EDITOR_JOURNAL_MAGIC_SIZE ||
-        memcmp(bytes, EDITOR_JOURNAL_MAGIC, EDITOR_JOURNAL_MAGIC_SIZE) != 0) {
-        free(bytes);
-        return EDITOR_JOURNAL_NONE;
-    }
-    struct editor_session session = {0};
-    struct replay_edit *edits = NULL;
-    size_t edit_count = 0;
-    size_t edit_capacity = 0;
-    uint64_t caret = 0;
-    uint64_t anchor = 0;
-    bool truncated = false;
-    size_t offset = EDITOR_JOURNAL_MAGIC_SIZE;
-    struct record record;
-    if (!next_record((const uint8_t *)bytes, length, &offset, &record, &truncated) ||
-        record.kind != EDITOR_JOURNAL_SESSION || !read_session(&record, &session)) {
-        free(bytes);
-        return EDITOR_JOURNAL_NONE;
-    }
-    enum editor_journal_result result = EDITOR_JOURNAL_OK;
-    char *base = NULL;
-    size_t base_length = 0;
-    uint64_t base_text_hash = editor_file_hash("", 0);
-    while (!truncated &&
-           next_record((const uint8_t *)bytes, length, &offset, &record, &truncated)) {
-        struct reader reader = {
-            .bytes = record.payload,
-            .length = record.length,
-            .ok = true,
-        };
-        if (record.kind == EDITOR_JOURNAL_EDIT) {
-            bool oom = false;
-            if (!add_edit(&edits, &edit_count, &edit_capacity, &reader, &oom)) {
-                if (oom) {
-                    result = EDITOR_JOURNAL_ERROR;
-                    goto finish;
-                }
-                truncated = true;
-                break;
-            }
-            continue;
-        }
-        if (record.kind == EDITOR_JOURNAL_CURSOR) {
-            caret = reader_u64(&reader);
-            anchor = reader_u64(&reader);
-            if (!reader.ok) {
-                truncated = true;
-                break;
-            }
-            continue;
-        }
-        truncated = true;
-        break;
-    }
-    if (session.base.present) {
-        base = session.path ? editor_file_read(session.path, &base_length) : NULL;
-        if (!base) {
-            result = EDITOR_JOURNAL_BASE_MISSING;
-            goto finish;
-        }
-        if (editor_file_hash(base, base_length) != session.base_hash) {
-            result = EDITOR_JOURNAL_BASE_CHANGED;
-            goto finish;
-        }
-        /* The replay starts from the text, as a load does. A byte order mark
-         * and a non-UTF-8 encoding change the byte length, and the recorded
-         * offsets are document offsets. */
-        size_t decoded_length = 0;
-        recovery->encoding = editor_encoding_detect(base, base_length);
-        recovery->mark_ignored =
-            base_length >= 3 && memcmp(base, "\xEF\xBB\xBF", 3) == 0 &&
-            recovery->encoding.encoding != EDITOR_ENCODING_UTF8;
-        char *decoded = editor_encoding_decode(
-            base, base_length, recovery->encoding, &decoded_length,
-            &recovery->lossy);
-        if (!decoded) {
-            result = EDITOR_JOURNAL_ERROR;
-            goto finish;
-        }
-        free(base);
-        base = decoded;
-        base_length = decoded_length;
-    }
-    struct editor_text *text = editor_text_create();
-    if (!text) {
-        result = EDITOR_JOURNAL_ERROR;
-        goto finish;
-    }
-    if (!editor_text_set(text, base ? base : "", base_length)) {
-        editor_text_destroy(text);
-        result = EDITOR_JOURNAL_ERROR;
-        goto finish;
-    }
-    for (size_t i = 0; i < edit_count; i++) {
-        const struct replay_edit *edit = &edits[i];
-        if (!editor_text_replace(text, edit->offset, edit->remove,
-                                 (const char *)edit->insert,
-                                 (size_t)edit->insert_length)) {
-            truncated = true;
-            break;
-        }
-        recovery->edits++;
-    }
-    base_text_hash = editor_file_hash(base ? base : "", base_length);
-    recovery->text = editor_text_dup(text, &recovery->length);
-    editor_text_destroy(text);
-    if (!recovery->text) {
-        result = EDITOR_JOURNAL_ERROR;
-        goto finish;
-    }
-finish:
-    if (result != EDITOR_JOURNAL_ERROR) {
-        recovery->path = session.path;
-        session.path = NULL;
-        recovery->base = session.base;
-        recovery->base_hash = session.base_hash;
-        recovery->base_text_hash = base_text_hash;
-        recovery->base_length = base_length;
-        recovery->caret = caret;
-        recovery->anchor = anchor;
-        recovery->truncated = truncated;
-    }
-    free(session.path);
-    free(base);
-    free(edits);
+    enum editor_journal_result result = replay_records((const uint8_t *)bytes, length, recovery);
     free(bytes);
     return result;
 }

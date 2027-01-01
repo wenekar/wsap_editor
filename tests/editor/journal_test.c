@@ -218,10 +218,66 @@ static void test_corrupt_and_invalid(const char *directory)
     unlink(path);
 }
 
+static void test_draft(const char *directory)
+{
+    char file[PATH_MAX], pattern[PATH_MAX];
+    test_path_join(file, sizeof(file), directory, "resume.txt");
+    test_path_join(pattern, sizeof(pattern), directory, "draft-XXXXXX");
+    test_write_string(file, "base");
+    struct editor_session session = { .path = file, .base_hash = editor_file_hash("base", 4) };
+    assert(editor_file_state_get(file, &session.base));
+    struct editor_encoding_info encoding = { .encoding = EDITOR_ENCODING_UTF8 };
+    char first[4096];
+    memset(first, 'F', sizeof(first));
+    struct editor_journal *draft = editor_journal_draft(pattern, &session, first, sizeof(first), encoding);
+    assert(draft && !editor_journal_claim(pattern));
+#ifndef _WIN32
+    struct stat st;
+    assert(stat(pattern, &st) == 0 && !(st.st_mode & 0077));
+#endif
+    assert(editor_journal_edit(draft, 0, sizeof(first), "edited", 6));
+    assert(editor_journal_cursor(draft, 2, 5));
+    encoding.encoding = EDITOR_ENCODING_UTF16_LE;
+    encoding.bom = true;
+    assert(editor_journal_encoding(draft, encoding));
+    editor_journal_destroy(draft, false);
+    draft = editor_journal_claim(pattern);
+    assert(draft && !editor_journal_claim(pattern));
+    struct editor_recovery r = {0};
+    assert(editor_journal_replay(pattern, &r) == EDITOR_JOURNAL_OK);
+    assert(r.checkpoint && !r.detached && !r.truncated && r.edits == 1);
+    assert(r.saved_encoding.encoding == EDITOR_ENCODING_UTF8);
+    assert(r.encoding.encoding == EDITOR_ENCODING_UTF16_LE && r.encoding.bom);
+    expect_text(&r, "edited");
+    editor_recovery_destroy(&r);
+
+    test_write_string(file, "disk");
+    size_t length;
+    char *data = editor_file_read(pattern, &length);
+    assert(data && length > sizeof(first));
+    test_write_file(pattern, data, length - 1);
+    assert(editor_journal_replay(pattern, &r) == EDITOR_JOURNAL_OK);
+    assert(r.detached && r.truncated && r.caret == 2 && r.anchor == 5);
+    assert(r.encoding.encoding == EDITOR_ENCODING_UTF8 && !r.encoding.bom);
+    expect_text(&r, "edited");
+    editor_recovery_destroy(&r);
+
+    /* A partial checkpoint cannot be recovered as an empty buffer. */
+    test_write_file(pattern, data, length / 2);
+    free(data);
+    assert(editor_journal_replay(pattern, &r) == EDITOR_JOURNAL_NONE);
+    assert(!r.text);
+    editor_recovery_destroy(&r);
+    editor_journal_destroy(draft, true);
+    assert(access(pattern, F_OK) != 0 && !editor_journal_claim(pattern));
+    unlink(file);
+}
+
 int main(void)
 {
     char directory[PATH_MAX];
     test_temp_dir_create(directory, sizeof(directory), "editor-journal");
+    test_draft(directory);
     test_untitled(directory);
     test_base_file(directory);
     test_crash_replay(directory);

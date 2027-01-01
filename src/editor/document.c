@@ -28,6 +28,7 @@ struct editor_document {
     struct editor_journal *journal;
     char *journal_path;
     bool journal_ok;
+    bool draft;
     /* How the file holds the text. The document text stays UTF-8. */
     struct editor_encoding_info encoding;
     struct editor_encoding_info saved_encoding;
@@ -66,26 +67,62 @@ static void journal_close(struct editor_document *document, bool remove)
     editor_journal_destroy(document->journal, remove);
     document->journal = NULL;
     document->journal_ok = false;
+    document->draft = false;
 }
 
-/* Starts a journal for the current base and text. */
-static bool journal_start(struct editor_document *document, const char *path)
+static struct editor_session journal_session(struct editor_document *document)
 {
-    if (editor_document_large_file(document)) return false;
     if (document->base_hash_pending) {
         size_t length;
         const char *original = editor_text_original(document->text, &length);
         document->base_hash = editor_file_hash(original, length);
         document->base_hash_pending = false;
     }
-    journal_close(document, true);
-    free(document->journal_path);
-    document->journal_path = NULL;
-    struct editor_session session = {
+    return (struct editor_session){
         .path = document->path,
         .base = document->base,
         .base_hash = document->base_hash,
     };
+}
+
+bool editor_document_start_draft(struct editor_document *document, const char *pattern)
+{
+    if (!document || !pattern || editor_document_read_only(document) ||
+        !editor_document_modified(document) || (document->journal && !document->draft))
+        return false;
+    uint64_t length = editor_text_length(document->text);
+    if (length > UINT32_MAX - 2) return false;
+    char *name = strdup(pattern);
+    if (!name) return false;
+    struct editor_session session = journal_session(document);
+    char *heap = NULL;
+    const char *bytes = editor_text_read(document->text, 0, length, NULL, 0, &heap);
+    struct editor_journal *draft = bytes ? editor_journal_draft(
+        name, &session, bytes, (size_t)length, document->encoding) : NULL;
+    free(heap);
+    if (!draft) {
+        free(name);
+        return false;
+    }
+    /* Retain the pattern for a new checkpoint if this file is renamed. */
+    memcpy(name + strlen(name) - 6, "XXXXXX", 6);
+    editor_document_journal_commit(document);
+    document->journal_path = name;
+    document->journal = draft;
+    document->draft = document->journal_ok = true;
+    return true;
+}
+
+bool editor_document_has_draft(const struct editor_document *document)
+{
+    return document && document->draft;
+}
+
+static bool journal_start(struct editor_document *document, const char *path)
+{
+    if (editor_document_large_file(document)) return false;
+    struct editor_session session = journal_session(document);
+    editor_document_journal_commit(document);
     document->journal = editor_journal_create(path, &session);
     if (!document->journal)
         return false;
@@ -116,6 +153,13 @@ static bool journal_start(struct editor_document *document, const char *path)
 static void journal_restart(struct editor_document *document)
 {
     if (!document->journal_path) return;
+    if (document->draft) {
+        if (!editor_document_modified(document))
+            editor_document_journal_commit(document);
+        else if (!editor_document_start_draft(document, document->journal_path))
+            document->journal_ok = false;
+        return;
+    }
     if (editor_document_large_file(document)) {
         editor_document_journal_commit(document);
         return;
@@ -195,9 +239,8 @@ static bool open_document(struct editor_document *document, const char *path, bo
         document->base_length = 0;
         document->utf8_prefix = document->utf8_suffix = 0;
         editor_undo_clear(document->undo);
-        journal_close(document, false);
-        free(document->journal_path);
-        document->journal_path = NULL;
+        if (document->draft) editor_document_journal_commit(document);
+        else editor_document_journal_detach(document);
         return true;
     }
     size_t length = 0;
@@ -464,6 +507,9 @@ void editor_document_set_encoding(struct editor_document *document,
     if (!same_encoding(document->encoding, encoding)) {
         document->encoding = encoding;
         document->revision++;
+        if (document->journal && document->journal_ok &&
+            !editor_journal_encoding(document->journal, encoding))
+            document->journal_ok = false;
     }
 }
 
@@ -823,6 +869,40 @@ bool editor_document_journal_ok(const struct editor_document *document)
     return document && (!document->journal || document->journal_ok);
 }
 
+bool editor_document_take_recovery(struct editor_document *document,
+                                   struct editor_recovery *recovery)
+{
+    if (!document || !recovery || !recovery->text || editor_document_read_only(document) ||
+        !editor_text_take(document->text, recovery->text, recovery->length))
+        return false;
+    recovery->text = NULL;
+    document->revision++;
+    document->utf8_prefix = document->utf8_suffix = 0;
+    snippets_clear(document);
+    free(document->path);
+    document->path = NULL;
+    if (!recovery->detached) {
+        document->path = recovery->path;
+        recovery->path = NULL;
+    }
+    document->base = recovery->detached ? (struct editor_file_state){0} : recovery->base;
+    document->encoding = recovery->encoding;
+    document->saved_encoding = recovery->saved_encoding;
+    document->lossy = recovery->lossy;
+    document->mark_ignored = recovery->mark_ignored;
+    document->base_hash = recovery->detached ? editor_file_hash("", 0) : recovery->base_hash;
+    document->base_hash_pending = false;
+    document->base_length = recovery->detached ? 0 : recovery->base_length;
+    editor_undo_clear(document->undo);
+    /* Compare decoded text. A byte order mark is part of the file only. */
+    if (recovery->detached || recovery->length != recovery->base_length ||
+        editor_file_hash(editor_text_original(document->text, NULL), recovery->length) !=
+        recovery->base_text_hash)
+        editor_undo_mark_modified(document->undo);
+    journal_restart(document);
+    return true;
+}
+
 enum editor_journal_result editor_document_restore(struct editor_document *document,
                                                    const char *path,
                                                    uint64_t *caret,
@@ -832,43 +912,16 @@ enum editor_journal_result editor_document_restore(struct editor_document *docum
         return EDITOR_JOURNAL_ERROR;
     struct editor_recovery recovery = {0};
     enum editor_journal_result result = editor_journal_replay(path, &recovery);
+    if (result == EDITOR_JOURNAL_OK && !editor_document_take_recovery(document, &recovery))
+        result = EDITOR_JOURNAL_ERROR;
     if (result != EDITOR_JOURNAL_OK) {
         editor_recovery_destroy(&recovery);
         return result;
     }
-    if (!editor_text_take(document->text, recovery.text, recovery.length)) {
-        editor_recovery_destroy(&recovery);
-        return EDITOR_JOURNAL_ERROR;
-    }
-    recovery.text = NULL;
-    document->revision++;
-    document->utf8_prefix = document->utf8_suffix = 0;
-    snippets_clear(document);
-    free(document->path);
-    document->path = recovery.path;
-    recovery.path = NULL;
-    document->base = (struct editor_file_state){0};
-    if (document->path)
-        editor_file_state_get(document->path, &document->base);
-    /* Keep the encoding of the file, so a save writes the same bytes. */
-    document->encoding = document->saved_encoding = recovery.encoding;
-    document->lossy = recovery.lossy;
-    document->mark_ignored = recovery.mark_ignored;
-    document->base_hash = recovery.base_hash;
-    document->base_hash_pending = false;
-    document->base_length = recovery.base_length;
-    editor_undo_clear(document->undo);
-    /* Compare the recovered text with the base text. The base file hash
-     * covers the file bytes, and a byte order mark or an encoding change
-     * makes those bytes differ from the text. */
-    if (editor_file_hash(editor_text_original(document->text, NULL), recovery.length) !=
-        recovery.base_text_hash)
-        editor_undo_mark_modified(document->undo);
     if (caret)
         *caret = recovery.caret;
     if (anchor)
         *anchor = recovery.anchor;
-    journal_restart(document);
     editor_recovery_destroy(&recovery);
     return EDITOR_JOURNAL_OK;
 }

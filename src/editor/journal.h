@@ -14,8 +14,7 @@ struct editor_session {
     char *path;
     /* The state of the file when the session started. */
     struct editor_file_state base;
-    /* The hash of the bytes of the base file. A record replays only when the
-     * file still holds these bytes. */
+    /* The hash of the bytes of the base file. Only a match can restore in place. */
     uint64_t base_hash;
 };
 
@@ -24,6 +23,17 @@ struct editor_journal;
 /* Creates the journal and writes the session record. */
 struct editor_journal *editor_journal_create(const char *path,
                                              const struct editor_session *session);
+/* Creates an exclusively held draft with a complete UTF-8 checkpoint.
+ * Replaces the final six Xs of pattern with a unique name. The caller owns
+ * the buffer and may release it after the call. Returns NULL on failure. */
+struct editor_journal *editor_journal_draft(char *pattern, const struct editor_session *session,
+                                            const char *text, size_t length,
+                                            struct editor_encoding_info encoding);
+/* Takes exclusive ownership of an existing draft without truncating it.
+ * Returns NULL if it is in use or cannot be opened. Release with destroy. */
+struct editor_journal *editor_journal_claim(const char *path);
+/* Records a new encoding for the next save. */
+bool editor_journal_encoding(struct editor_journal *journal, struct editor_encoding_info encoding);
 /* Appends one edit record: `remove` bytes at `offset` became `insert`.
  * `insert` can be NULL when `insert_length` is 0, as for a delete. */
 bool editor_journal_edit(struct editor_journal *journal, uint64_t offset,
@@ -63,8 +73,13 @@ struct editor_recovery {
     size_t base_length;
     uint64_t caret;
     uint64_t anchor;
-    /* The encoding of the base file. The document saves in it again. */
+    /* The original file encoding and the intended encoding for the next save. */
+    struct editor_encoding_info saved_encoding;
     struct editor_encoding_info encoding;
+    /* The draft includes a complete checkpoint, independent of the disk file. */
+    bool checkpoint;
+    /* The path no longer matches. Restore as an untitled copy. */
+    bool detached;
     /* The decode of the base file lost bytes. */
     bool lossy;
     /* The base file starts with a UTF-8 mark, but it is not UTF-8. */
@@ -79,9 +94,11 @@ struct editor_recovery {
     bool truncated;
 };
 
-/* Replays the journal. It returns OK when the recovered text is complete. */
+/* Replays through the last complete record. Check truncated on success.
+ * Always release the result with editor_recovery_destroy. */
 enum editor_journal_result editor_journal_replay(const char *path,
                                                  struct editor_recovery *recovery);
+/* Releases owned text and path storage and clears the result. */
 void editor_recovery_destroy(struct editor_recovery *recovery);
 
 #endif
