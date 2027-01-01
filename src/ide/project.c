@@ -7,6 +7,7 @@
 #endif
 
 #include "platform/fd_io.h"
+#include "platform/file_time.h"
 #include "ide/project.h"
 #include "ide/glob_internal.h"
 #include "platform/path.h"
@@ -47,7 +48,7 @@ typedef struct file_identity {
 typedef struct copied_file {
     char *path;
     file_identity id;
-    struct timespec mtime;
+    int64_t mtime, ctime;
     int64_t size;
     size_t children;
 } copied_file;
@@ -55,6 +56,7 @@ typedef struct copied_file {
 typedef struct copy_list {
     copied_file *items;
     size_t count, cap;
+    bool review;
 } copy_list;
 
 typedef struct undo_record {
@@ -305,15 +307,6 @@ static bool path_matches(const char *path, file_identity id)
     return lstat(path, &st) == 0 && same_file(id, file_id(&st));
 }
 
-static struct timespec file_mtime(const struct stat *st)
-{
-#ifdef __APPLE__
-    return st->st_mtimespec;
-#else
-    return st->st_mtim;
-#endif
-}
-
 static void clear_copies(copy_list *list)
 {
     for (size_t i = 0; i < list->count; ++i) free(list->items[i].path);
@@ -380,21 +373,21 @@ static bool remember_copy(copy_list *list, const char *path, size_t children)
     char *name = dup_str(path);
     if (!name) return false;
     list->items[list->count++] = (copied_file){
-        .path = name, .id = file_id(&st), .mtime = file_mtime(&st),
+        .path = name, .id = file_id(&st),
+        .mtime = wsap_stat_mtime_ns(&st), .ctime = wsap_stat_ctime_ns(&st),
         .size = st.st_size, .children = children,
     };
     return true;
 }
 
-static bool copy_unchanged(const copied_file *file)
+static bool copy_unchanged(const copied_file *file, bool review)
 {
     struct stat st;
     if (lstat(file->path, &st) != 0 || !same_file(file->id, file_id(&st))) return false;
-    if (!S_ISDIR(st.st_mode)) {
-        struct timespec mtime = file_mtime(&st);
-        return st.st_size == file->size && mtime.tv_sec == file->mtime.tv_sec &&
-               mtime.tv_nsec == file->mtime.tv_nsec;
-    }
+    /* A copy can move before Undo. A pending removal cannot change at all. */
+    if (review && wsap_stat_ctime_ns(&st) != file->ctime) return false;
+    if (!S_ISDIR(st.st_mode))
+        return st.st_size == file->size && wsap_stat_mtime_ns(&st) == file->mtime;
     /* Undoing a later operation can change the directory timestamp while
      * restoring its original children. Each recorded child has its own check. */
     DIR *dir = opendir(file->path);
@@ -413,7 +406,7 @@ static bool copy_unchanged(const copied_file *file)
 static bool tree_unchanged(const copy_list *tree)
 {
     for (size_t i = tree->count; i-- > 0;)
-        if (!copy_unchanged(&tree->items[i])) return false;
+        if (!copy_unchanged(&tree->items[i], tree->review)) return false;
     return tree->count > 0;
 }
 
@@ -426,7 +419,7 @@ static bool remove_copy(const copy_list *copied, bool incomplete)
         const copied_file *item = &copied->items[i];
         if (S_ISDIR(item->id.type)) {
             if (!path_matches(item->path, item->id) || rmdir(item->path) != 0) return false;
-        } else if (!copy_unchanged(item) || unlink(item->path) != 0) {
+        } else if (!copy_unchanged(item, false) || unlink(item->path) != 0) {
             return false;
         }
     }
@@ -1289,6 +1282,7 @@ struct wsap_removal *wsap_removal_prepare(const char *path, bool permanent)
     struct wsap_removal *removal = calloc(1, sizeof(*removal));
     if (removal) {
         removal->permanent = permanent;
+        removal->tree.review = true;
         if (!collect_tree(entry, NULL, 0, &removal->tree)) {
             wsap_removal_destroy(removal);
             removal = NULL;

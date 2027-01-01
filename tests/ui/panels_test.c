@@ -5,6 +5,7 @@
 #endif
 
 #include <assert.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1323,6 +1324,14 @@ static void press_delete_shortcut(wui_tk_surface *surface)
 #endif
 }
 
+#ifndef _WIN32
+static void restore_fixture_time(const char *path)
+{
+    const struct timespec stamps[2] = {{1600000000, 0}, {1600000000, 0}};
+    assert(utimensat(AT_FDCWD, path, stamps, 0) == 0);
+}
+#endif
+
 static void test_project_removal(const char *root)
 {
     char dir[PATH_MAX], folder[PATH_MAX], file[PATH_MAX], note[PATH_MAX], added[PATH_MAX];
@@ -1376,6 +1385,14 @@ static void test_project_removal(const char *root)
     assert(wsap_modals_confirm(&ide, false));
     assert(access(note, F_OK) == 0 && access(added, F_OK) == 0);
 
+#ifndef _WIN32
+    restore_fixture_time(note);
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_PROJECT_PANEL_DELETE, NULL));
+    test_write_string(note, "changed AFTER prompt");
+    restore_fixture_time(note);
+    assert(wsap_modals_confirm(&ide, false));
+    assert(access(note, F_OK) == 0 && access(added, F_OK) == 0);
+#endif
     assert(wsap_dispatch_action(&ide, WSAP_ACT_PROJECT_PANEL_DELETE, NULL));
     wsap_panels_select_project_row(&ide, (size_t)wsap_project_find_entry(ide.project, file));
     assert(wsap_modals_confirm(&ide, false));
@@ -2218,6 +2235,14 @@ static void test_git_discard_commands(const char *root)
     test_write_string(file, "modified after staging\n");
     assert(wsap_modals_confirm(&ide, false));
     assert_git_file(file, "modified after staging\n");
+#ifndef _WIN32
+    restore_fixture_time(file);
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_GIT_RESTORE_TRACKED_FILES, NULL));
+    test_write_string(file, "modified AFTER staging\n");
+    restore_fixture_time(file);
+    assert(wsap_modals_confirm(&ide, false));
+    assert_git_file(file, "modified AFTER staging\n");
+#endif
     assert(wsap_dispatch_action(&ide, WSAP_ACT_GIT_RESTORE_TRACKED_FILES, NULL));
     assert(wsap_modals_confirm(&ide, false));
     assert_git_file(file, "base\nmodified\n");

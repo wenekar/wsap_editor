@@ -626,6 +626,21 @@ int main(void)
     assert(strcmp(restored, "line1\nline2\nline3\n") == 0);
     free(restored);
     struct wsap_git_changes changes;
+#ifndef _WIN32
+    /* Broken symlinks can point to different missing targets. The review
+     * follows the identity of the link itself. */
+    char alias[PATH_MAX];
+    test_path_join(alias, sizeof(alias), workdir, "draft-link");
+    assert(symlink("missing", alias) == 0);
+    assert(wsap_git_list_changes(repo, true, &changes) == WSAP_GIT_OK && changes.count == 2);
+    uint64_t before = changes.version;
+    wsap_git_changes_clear(&changes);
+    assert(!unlink(alias) && !symlink("also-missing", alias));
+    assert(wsap_git_list_changes(repo, true, &changes) == WSAP_GIT_OK && changes.count == 2);
+    assert(changes.version != before);
+    wsap_git_changes_clear(&changes);
+    assert(unlink(alias) == 0);
+#endif
     assert(wsap_git_list_changes(repo, true, &changes) == WSAP_GIT_OK);
     assert(changes.count == 1 && !strcmp(changes.paths[0], "scratch.tmp"));
     wsap_project *project = wsap_project_create();

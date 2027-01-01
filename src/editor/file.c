@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include "platform/fd_io.h"
+#include "platform/file_time.h"
 #include "editor/file.h"
 
 #include <errno.h>
@@ -31,15 +32,24 @@ uint64_t editor_file_hash_extend(uint64_t hash, const char *bytes, size_t length
     return hash;
 }
 
-static int64_t stat_mtime(const struct stat *st)
+bool editor_file_entry_stamp(const char *path, uint64_t *stamp)
 {
-#ifdef __APPLE__
-    struct timespec mtime = st->st_mtimespec;
-#else
-    struct timespec mtime = st->st_mtim;
-#endif
-    return (int64_t)((uint64_t)mtime.tv_sec * UINT64_C(1000000000) +
-                     (uint64_t)mtime.tv_nsec);
+    struct stat st;
+    if (!path || !stamp) {
+        errno = EINVAL;
+        return false;
+    }
+    if (lstat(path, &st) != 0) return false;
+    if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) {
+        errno = EINVAL;
+        return false;
+    }
+    const uint64_t fields[] = {
+        (uint64_t)st.st_dev, (uint64_t)st.st_ino, (uint64_t)st.st_mode,
+        (uint64_t)st.st_size, (uint64_t)wsap_stat_mtime_ns(&st), (uint64_t)wsap_stat_ctime_ns(&st),
+    };
+    *stamp = editor_file_hash((const char *)fields, sizeof(fields));
+    return true;
 }
 
 static struct editor_file_state file_state(const struct stat *st)
@@ -49,7 +59,7 @@ static struct editor_file_state file_state(const struct stat *st)
         .device = (uint64_t)st->st_dev,
         .inode = (uint64_t)st->st_ino,
         .size = (uint64_t)st->st_size,
-        .mtime_ns = stat_mtime(st),
+        .mtime_ns = wsap_stat_mtime_ns(st),
     };
 }
 

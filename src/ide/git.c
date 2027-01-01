@@ -1091,17 +1091,16 @@ wsap_git_err wsap_git_compare_text(struct wsap_diff_file *file)
     return WSAP_GIT_OK;
 }
 
-static void hash_file_state(uint64_t *hash, const char *dir, const char *name)
+static bool hash_file_state(uint64_t *hash, const char *dir, const char *name, bool missing_ok)
 {
     strbuf path = {0};
-    struct editor_file_state state = {0};
-    if (sb_append_str(&path, dir) && sb_append_str(&path, "/") && sb_append_str(&path, name) &&
-        editor_file_state_get(path.data, &state)) {
-        const int64_t fields[] = { (int64_t)state.inode, (int64_t)state.size, state.mtime_ns };
-        *hash ^= editor_file_hash((const char *)fields, sizeof(fields));
-    }
-    *hash *= UINT64_C(1099511628211);
+    uint64_t stamp = 0;
+    bool ok = sb_append_str(&path, dir) && sb_append_str(&path, "/") &&
+              sb_append_str(&path, name) &&
+              (editor_file_entry_stamp(path.data, &stamp) || (missing_ok && errno == ENOENT));
+    *hash = (*hash ^ stamp) * UINT64_C(1099511628211);
     sb_free(&path);
+    return ok;
 }
 
 uint64_t wsap_git_change_stamp(wsap_git *repo, const char *path)
@@ -1110,8 +1109,8 @@ uint64_t wsap_git_change_stamp(wsap_git *repo, const char *path)
     char head[65] = {0};
     wsap_git_head_id(repo, head);
     uint64_t hash = editor_file_hash(head, sizeof(head));
-    hash_file_state(&hash, repo->workdir, path);
-    hash_file_state(&hash, git_repository_path(repo->repo), "index");
+    hash_file_state(&hash, repo->workdir, path, true);
+    hash_file_state(&hash, git_repository_path(repo->repo), "index", true);
     return hash;
 }
 
@@ -1640,7 +1639,10 @@ wsap_git_err wsap_git_list_changes(wsap_git *repo, bool untracked, struct wsap_g
         out->version ^= editor_file_hash((const char *)delta->old_file.id.id,
                                          sizeof(delta->old_file.id.id));
         out->version ^= ((uint64_t)delta->old_file.mode << 32) | delta->new_file.mode;
-        hash_file_state(&out->version, repo->workdir, rel);
+        if (!hash_file_state(&out->version, repo->workdir, rel, delta->status == GIT_DELTA_DELETED)) {
+            err = WSAP_GIT_ERR_IO;
+            break;
+        }
     }
     git_diff_free(diff);
     if (err != WSAP_GIT_OK) wsap_git_changes_clear(out);

@@ -504,8 +504,7 @@ typedef struct git_draft {
 
 typedef struct git_discard_target {
     char rel[PATH_MAX], path[PATH_MAX];
-    struct editor_file_state file;
-    uint64_t patch_hash;
+    uint64_t file_stamp, patch_hash;
     size_t hunk_idx;
     bool untracked, is_hunk, advance;
 } git_discard_target;
@@ -4097,14 +4096,14 @@ static bool git_patch_version(wsap_ide *ide, const char *rel, bool staged, uint6
 }
 
 static bool git_discard_version(wsap_ide *ide, const git_discard_target *target,
-                                struct editor_file_state *state, uint64_t *version)
+                                uint64_t *stamp, uint64_t *version)
 {
     char path[PATH_MAX];
     join_abs_path(path, sizeof(path), wsap_git_workdir(ide->git), target->rel);
     if (!*path || strcmp(path, target->path) ||
         !git_path_in_section(ide, target->rel, target->untracked ? 2 : 1)) return false;
-    *state = (struct editor_file_state){0};
-    if (!editor_file_state_get(path, state) && (target->untracked || errno != ENOENT))
+    *stamp = 0;
+    if (!editor_file_entry_stamp(path, stamp) && (target->untracked || errno != ENOENT))
         return false;
     return git_patch_version(ide, target->rel, false, version);
 }
@@ -4122,11 +4121,10 @@ static void git_discard_confirmed_cb(void *ud)
     if (!ps || !ps->discard.rel[0]) return;
     git_discard_target target = ps->discard;
     ps->discard = (git_discard_target){0};
-    struct editor_file_state file;
-    uint64_t version;
+    uint64_t stamp, version;
     /* The index can change the hunk at the same position without touching the file. */
-    if (!ide->git || !git_discard_version(ide, &target, &file, &version) ||
-        !editor_file_state_equal(&target.file, &file) || version != target.patch_hash) {
+    if (!ide->git || !git_discard_version(ide, &target, &stamp, &version) ||
+        stamp != target.file_stamp || version != target.patch_hash) {
         git_stale_target(ide);
         return;
     }
@@ -4160,7 +4158,7 @@ static void queue_git_discard_confirm(const git_change_ctx *ctx, bool is_hunk, b
     };
     join_abs_path(target->path, sizeof(target->path), wsap_git_workdir(ide->git), rel);
     copy_str(target->rel, sizeof(target->rel), rel);
-    if (!git_discard_version(ide, target, &target->file, &target->patch_hash) ||
+    if (!git_discard_version(ide, target, &target->file_stamp, &target->patch_hash) ||
         (is_hunk && target->patch_hash != ctx->patch_hash)) {
         *target = (git_discard_target){0};
         git_stale_target(ide);

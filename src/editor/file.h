@@ -34,6 +34,11 @@ char *editor_file_read_state(const char *path, size_t *length, struct editor_fil
 char *editor_file_read_limited(const char *path, size_t limit, size_t *length,
                                struct editor_file_state *state);
 
+/* Fingerprints the directory entry for a confirmation prompt, including
+ * its change time. A symbolic link describes the link itself. Returns false
+ * with errno set for missing entries, directories or unsupported file types. */
+bool editor_file_entry_stamp(const char *path, uint64_t *stamp);
+
 /* Reads the state of the file. Returns false with errno set when the file is
  * missing or is not a regular file. */
 bool editor_file_state_get(const char *path, struct editor_file_state *state);
