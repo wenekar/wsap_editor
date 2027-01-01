@@ -1924,6 +1924,55 @@ static void test_batched_edits(void)
     wsap_cursors_free(&cs);
 }
 
+static void test_batch_buffers_and_utf8(void)
+{
+    struct wsap_cursors cs;
+    assert(wsap_cursors_init(&cs));
+
+    /* Both edits borrow different prefixes of the same padding. */
+    struct editor_document *doc = doc_with("x\nabc");
+    wsap_cursors_set(&cs, 0, 0);
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){5, 5, 0, false}, doc));
+    assert(wsap_edit_tab(&cs, doc, 80, true));
+    char expected[80 + 5 + 77 + 1];
+    memset(expected, ' ', sizeof(expected) - 1);
+    memcpy(expected + 80, "x\nabc", 5);
+    expected[sizeof(expected) - 1] = '\0';
+    assert_doc_eq(doc, expected);
+    assert(cs.items[0].head == 80 && cs.items[1].head == 162);
+    assert(editor_document_undo(doc, NULL));
+    assert_doc_eq(doc, "x\nabc");
+    editor_document_destroy(doc);
+
+    /* An end-of-line transpose may need all eight bytes. Skip the selection. */
+    const char *text = "a\xC3\xA9\nbc\n\xF0\x9F\x99\x82\xF0\x9F\x99\x83";
+    doc = doc_with(text);
+    wsap_cursors_set(&cs, 1, 1);
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){4, 6, 0, false}, doc));
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){15, 15, 0, false}, doc));
+    assert(wsap_edit_transpose(&cs, doc));
+    assert_doc_eq(doc, "\xC3\xA9" "a\nbc\n\xF0\x9F\x99\x83\xF0\x9F\x99\x82");
+    assert(cs.count == 3 && cs.items[0].head == 3 && cs.items[2].head == 15);
+    assert(cs.items[1].anchor == 4 && cs.items[1].head == 6);
+    assert(editor_document_undo(doc, NULL));
+    assert_doc_eq(doc, text);
+    editor_document_destroy(doc);
+
+    /* The long line uses heap storage while the short line stays inline. */
+    memset(expected, 'x', 80);
+    memcpy(expected + 80, "\ny", 3);
+    doc = doc_with(expected);
+    wsap_cursors_set(&cs, 0, 0);
+    assert(wsap_cursors_add(&cs, (struct wsap_cursor){81, 81, 0, false}, doc));
+    assert(wsap_edit_toggle_block_comment(&cs, doc, "/*", "*/"));
+    assert(cs.items[0].head == 86 && cs.items[1].head == 94);
+    assert(wsap_edit_toggle_block_comment(&cs, doc, "/*", "*/"));
+    assert_doc_eq(doc, expected);
+    assert(cs.items[0].head == 80 && cs.items[1].head == 82);
+    editor_document_destroy(doc);
+    wsap_cursors_free(&cs);
+}
+
 static struct editor_document *many_line_doc(void)
 {
     char text[50 * 5 + 1];
@@ -2059,6 +2108,7 @@ int main(void)
     test_delete_overlaps_and_read_only();
     test_line_transforms();
     test_batched_edits();
+    test_batch_buffers_and_utf8();
     test_batch_preserves_folds_and_marks();
     test_ide_stores_and_wrap();
     test_move_lines();

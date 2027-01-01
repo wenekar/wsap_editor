@@ -560,7 +560,7 @@ static struct wsap_cursor clamp_cursor(const struct editor_text *text, struct ws
 }
 
 /* A pending edit borrows its input until clamping or sorting requires a copy.
- * In-place normalization cannot fail. Both callers supply a nonempty set. */
+ * In-place normalization cannot fail. Callers supply a nonempty set. */
 static bool normalize_items(struct wsap_cursor_snapshot *set,
                             const struct editor_text *text, bool borrowed)
 {
@@ -2295,8 +2295,7 @@ struct newline_plan {
 
 static void free_newline_plan(struct newline_plan *plan)
 {
-    if (plan->ins && plan->ins != plan->local) free(plan->ins);
-    plan->ins = NULL;
+    if (plan->ins != plan->local) free(plan->ins);
 }
 
 static bool plan_newline(const struct editor_text *text, const struct editor_document *doc,
@@ -2304,7 +2303,6 @@ static bool plan_newline(const struct editor_text *text, const struct editor_doc
                          const struct editor_language *language, enum wsap_newline where,
                          struct newline_plan *plan)
 {
-    plan->ins = NULL;
     struct editor_line line;
     uint32_t row;
     if (!editor_text_locate(text, where == WSAP_NEWLINE_BELOW ? end : start, &row, NULL) ||
@@ -2394,12 +2392,36 @@ static bool insert_newline(struct wsap_cursors *cursors, struct editor_document 
     return ok;
 }
 
-static void adopt_snapshot(struct wsap_cursors *cursors, const struct wsap_cursor_snapshot *set)
+/* Planning may borrow the live cursor array. Publish the normalized snapshot
+ * only after the document accepts the batch or an overlap requires replay. */
+struct cursor_batch {
+    struct wsap_cursor_snapshot set;
+    struct editor_replacement *edits;
+    struct editor_replacement local[8];
+};
+
+static bool begin_batch(struct cursor_batch *batch, const struct wsap_cursors *cursors,
+                        const struct editor_text *text)
 {
-    if (set->items != cursors->items)
-        memcpy(cursors->items, set->items, set->count * sizeof(*set->items));
-    cursors->count = set->count;
-    cursors->primary = set->primary;
+    batch->set = (struct wsap_cursor_snapshot){cursors->items, cursors->count, cursors->primary};
+    if (cursors->count > SIZE_MAX / sizeof(*batch->edits) ||
+        !normalize_items(&batch->set, text, true)) return false;
+    size_t count = batch->set.count;
+    batch->edits = count <= 8 ? batch->local : malloc(count * sizeof(*batch->edits));
+    if (!batch->edits && batch->set.items != cursors->items) free(batch->set.items);
+    return batch->edits != NULL;
+}
+
+static void end_batch(struct cursor_batch *batch, struct wsap_cursors *cursors, bool adopt)
+{
+    if (adopt) {
+        if (batch->set.items != cursors->items)
+            memcpy(cursors->items, batch->set.items, batch->set.count * sizeof(*cursors->items));
+        cursors->count = batch->set.count;
+        cursors->primary = batch->set.primary;
+    }
+    if (batch->edits != batch->local) free(batch->edits);
+    if (batch->set.items != cursors->items) free(batch->set.items);
 }
 
 static bool newline_sequential(struct wsap_cursors *cursors, struct editor_document *doc,
@@ -2414,106 +2436,50 @@ static bool newline_sequential(struct wsap_cursors *cursors, struct editor_docum
     return ok;
 }
 
-struct newline_op {
-    struct editor_replacement edit;
-    size_t cursor;
-    uint64_t caret;
-};
-
-static int cmp_newline_op(const void *pa, const void *pb)
-{
-    const struct newline_op *a = pa, *b = pb;
-    if (a->edit.offset != b->edit.offset) return a->edit.offset < b->edit.offset ? -1 : 1;
-    if (a->edit.remove != b->edit.remove) return a->edit.remove < b->edit.remove ? -1 : 1;
-    return a->cursor < b->cursor ? -1 : a->cursor > b->cursor ? 1 : 0;
-}
-
 static bool newline_many(struct wsap_cursors *cursors, struct editor_document *doc,
                          const struct editor_language *language, enum wsap_newline where)
 {
     const struct editor_text *text = editor_document_text(doc);
-    struct wsap_cursor_snapshot set = {cursors->items, cursors->count, cursors->primary};
-    if (!normalize_items(&set, text, true)) return false;
-    size_t n = set.count;
-    if (n > SIZE_MAX / sizeof(struct newline_plan) || n > SIZE_MAX / sizeof(struct newline_op) ||
-        n > SIZE_MAX / sizeof(struct editor_replacement) ||
-        n > SIZE_MAX / sizeof(struct wsap_cursor)) {
-        if (set.items != cursors->items) free(set.items);
+    struct cursor_batch batch;
+    struct newline_plan local[8];
+    if (cursors->count > SIZE_MAX / sizeof(*local) || !begin_batch(&batch, cursors, text))
         return false;
-    }
-    struct newline_plan local_plans[8];
-    struct newline_op local_ops[8];
-    struct editor_replacement local_edits[8];
-    struct wsap_cursor local_result[8];
-    struct newline_plan *plans = n <= 8 ? local_plans : malloc(n * sizeof(*plans));
-    struct newline_op *ops = n <= 8 ? local_ops : malloc(n * sizeof(*ops));
-    struct editor_replacement *edits = n <= 8 ? local_edits : malloc(n * sizeof(*edits));
-    struct wsap_cursor *result = n <= 8 ? local_result : malloc(n * sizeof(*result));
-    bool ok = plans && ops && edits && result;
-    bool fallback = false;
-    size_t planned = 0, count = 0;
-    for (size_t i = 0; ok && i < n; ++i) {
-        plans[i].ins = NULL;
-        uint64_t start = wsap_cursor_start(set.items[i]);
-        uint64_t end = wsap_cursor_end(set.items[i]);
-        if (!plan_newline(text, doc, start, end, language, where, &plans[i])) {
-            free_newline_plan(&plans[i]);
-            ok = false;
+    size_t count = batch.set.count;
+    struct newline_plan *plans = count <= 8 ? local : malloc(count * sizeof(*plans));
+    bool ok = plans != NULL, overlap = false;
+    size_t built = 0;
+    for (size_t i = 0; ok && i < count; ++i) {
+        struct wsap_cursor cur = batch.set.items[i];
+        struct newline_plan *plan = &plans[i];
+        ok = plan_newline(text, doc, wsap_cursor_start(cur), wsap_cursor_end(cur),
+                          language, where, plan);
+        if (!ok) break;
+        ++built;
+        /* Trimming blanks or splitting a bracket pair can extend the range.
+         * Touching edits need to see the text produced by the later cursor. */
+        if (i && plan->start <= plans[i - 1].end) {
+            overlap = true;
             break;
         }
-        planned++;
-        ops[count] = (struct newline_op){
-            .edit = {plans[i].start, plans[i].end - plans[i].start, plans[i].ins, plans[i].size},
-            .cursor = i,
-            .caret = plans[i].caret,
-        };
-        count++;
-        result[i] = set.items[i];
+        batch.edits[i] = (struct editor_replacement){plan->start, plan->end - plan->start,
+                                                     plan->ins, plan->size};
     }
-    if (ok && count > 1) qsort(ops, count, sizeof(*ops), cmp_newline_op);
-    if (ok) {
-        for (size_t i = 1; i < count; ++i) {
-            uint64_t end = ops[i - 1].edit.offset + ops[i - 1].edit.remove;
-            if (ops[i].edit.offset <= end) fallback = true;
-        }
-    }
-    if (ok && fallback) {
-        for (size_t i = 0; i < planned; ++i) free_newline_plan(&plans[i]);
-        if (plans != local_plans) free(plans);
-        if (ops != local_ops) free(ops);
-        if (edits != local_edits) free(edits);
-        if (result != local_result) free(result);
-        adopt_snapshot(cursors, &set);
-        if (set.items != cursors->items) free(set.items);
-        return newline_sequential(cursors, doc, language, where);
-    }
-    if (ok) {
-        for (size_t i = 0; i < count; ++i) edits[i] = ops[i].edit;
-        ok = !count || editor_document_replace_many(doc, edits, count);
-    }
-    if (ok) {
-        uint64_t inserted = 0, removed = 0;
+    if (ok && !overlap) ok = editor_document_replace_many(doc, batch.edits, count);
+    end_batch(&batch, cursors, ok);
+    if (ok && !overlap) {
+        uint64_t removed = 0, inserted = 0;
         for (size_t i = 0; i < count; ++i) {
-            struct wsap_cursor *cur = &result[ops[i].cursor];
-            uint64_t caret = (ops[i].caret - removed) + inserted;
-            cur->anchor = caret;
-            cur->head = caret;
-            cur->has_preferred_col = false;
-            removed += ops[i].edit.remove;
-            inserted += ops[i].edit.length;
+            uint64_t caret = plans[i].caret - removed + inserted;
+            cursors->items[i].anchor = cursors->items[i].head = caret;
+            cursors->items[i].has_preferred_col = false;
+            removed += plans[i].end - plans[i].start;
+            inserted += plans[i].size;
         }
-        memcpy(cursors->items, result, n * sizeof(*result));
-        cursors->count = n;
-        cursors->primary = set.primary;
         wsap_cursors_normalize(cursors, doc);
     }
-    for (size_t i = 0; i < planned; ++i) free_newline_plan(&plans[i]);
-    if (plans != local_plans) free(plans);
-    if (ops != local_ops) free(ops);
-    if (edits != local_edits) free(edits);
-    if (result != local_result) free(result);
-    if (set.items != cursors->items) free(set.items);
-    return ok;
+    for (size_t i = 0; i < built; ++i) free_newline_plan(&plans[i]);
+    if (plans != local) free(plans);
+    return overlap ? newline_sequential(cursors, doc, language, where) : ok;
 }
 
 bool wsap_edit_newline(struct wsap_cursors *cursors, struct editor_document *doc,
@@ -2790,109 +2756,47 @@ bool wsap_edit_tab(struct wsap_cursors *cursors, struct editor_document *doc,
     if (!soft_tabs) {
         return wsap_edit_insert(cursors, doc, "\t", 1);
     }
-    if (cursors->count > 1) {
-        const struct editor_text *text = editor_document_text(doc);
-        struct wsap_cursor_snapshot set = {cursors->items, cursors->count, cursors->primary};
-        if (!normalize_items(&set, text, true)) return false;
-        size_t n = set.count;
-        if (n > SIZE_MAX / sizeof(struct editor_replacement) ||
-            n > SIZE_MAX / sizeof(char *) || n > SIZE_MAX / sizeof(size_t) ||
-            n > SIZE_MAX / sizeof(uint64_t) || n > SIZE_MAX / sizeof(struct wsap_cursor)) {
-            if (set.items != cursors->items) free(set.items);
-            return false;
-        }
-        struct editor_replacement local_edits[8];
-        struct wsap_cursor local_result[8];
-        struct editor_replacement *edits =
-            n <= 8 ? local_edits : malloc(n * sizeof(*edits));
-        struct wsap_cursor *result =
-            n <= 8 ? local_result : malloc(n * sizeof(*result));
-        char *local_pads[8] = {0};
-        size_t *local_spaces = n <= 8 ? (size_t[8]){0} : NULL;
-        uint64_t *local_pos = n <= 8 ? (uint64_t[8]){0} : NULL;
-        char **pads = local_pads;
-        size_t *spaces_arr = local_spaces;
-        uint64_t *pos_arr = local_pos;
-        if (n > 8) {
-            pads = calloc(n, sizeof(*pads));
-            spaces_arr = malloc(n * sizeof(*spaces_arr));
-            pos_arr = malloc(n * sizeof(*pos_arr));
-        }
-        bool ok = edits && result && pads && spaces_arr && pos_arr;
-        size_t built = 0;
-        for (size_t i = 0; ok && i < n; ++i) {
-            uint64_t pos = set.items[i].head;
-            uint64_t col = offset_display_col(text, pos, tab_size);
-            size_t spaces = (size_t)(tab_size - (col % tab_size));
-            if (spaces == 0 || spaces == SIZE_MAX) {
-                ok = false;
-                break;
-            }
-            char *pad = malloc(spaces);
-            if (!pad) {
-                ok = false;
-                break;
-            }
-            memset(pad, ' ', spaces);
-            pads[i] = pad;
-            spaces_arr[i] = spaces;
-            pos_arr[i] = pos;
-            edits[i] = (struct editor_replacement){pos, 0, pad, spaces};
-            result[i] = set.items[i];
-            built = i + 1;
-        }
-        if (ok) ok = editor_document_replace_many(doc, edits, n);
-        if (ok) {
-            uint64_t inserted = 0;
-            for (size_t i = 0; i < n; ++i) {
-                uint64_t caret = pos_arr[i] + spaces_arr[i] + inserted;
-                result[i].anchor = caret;
-                result[i].head = caret;
-                result[i].has_preferred_col = false;
-                inserted += spaces_arr[i];
-            }
-            memcpy(cursors->items, result, n * sizeof(*result));
-            cursors->count = n;
-            cursors->primary = set.primary;
-            wsap_cursors_normalize(cursors, doc);
-        }
-        for (size_t i = 0; i < built; ++i) free(pads[i]);
-        if (pads != local_pads) free(pads);
-        if (spaces_arr != local_spaces) free(spaces_arr);
-        if (pos_arr != local_pos) free(pos_arr);
-        if (edits != local_edits) free(edits);
-        if (result != local_result) free(result);
-        if (set.items != cursors->items) free(set.items);
-        return ok;
-    }
     const struct editor_text *text = editor_document_text(doc);
-    size_t undo = editor_document_mark_undo(doc);
-    bool ok = true;
-    for (size_t i = cursors->count; i > 0; i--) {
-        size_t idx = i - 1;
-        uint64_t pos = cursors->items[idx].head;
+    struct cursor_batch batch;
+    if (!cursors->count) {
+        wsap_cursors_normalize(cursors, doc);
+        return true;
+    }
+    if (!begin_batch(&batch, cursors, text)) return false;
+    size_t count = batch.set.count, widest = 0;
+    for (size_t i = 0; i < count; ++i) {
+        uint64_t pos = batch.set.items[i].head;
         uint64_t col = offset_display_col(text, pos, tab_size);
-        size_t spaces = (size_t)(tab_size - (col % tab_size));
-        if (spaces == SIZE_MAX) {
-            ok = false;
-            break;
-        }
-        char *pad = malloc(spaces + 1);
-        if (!pad) {
-            ok = false;
-            break;
-        }
-        memset(pad, ' ', spaces);
-        pad[spaces] = '\0';
-        ok = apply_cursor_replace(cursors, doc, idx, pos, pos, pad, spaces,
-                                  pos + spaces, pos + spaces);
-        free(pad);
-        if (!ok) {
-            break;
+        size_t spaces = (size_t)(tab_size - col % tab_size);
+        if (spaces > widest) widest = spaces;
+        batch.edits[i] = (struct editor_replacement){pos, 0, NULL, spaces};
+    }
+    /* Every tab can borrow a prefix of the same padding until the edit commits. */
+    char local[64];
+    char *pad = widest <= sizeof(local) ? local : malloc(widest);
+    bool ok = pad != NULL;
+    if (ok) {
+        memset(pad, ' ', widest);
+        for (size_t i = 0; i < count; ++i) batch.edits[i].bytes = pad;
+        if (cursors->count == 1) {
+            size_t undo = editor_document_mark_undo(doc);
+            ok = editor_document_insert(doc, batch.edits[0].offset, pad, widest);
+            editor_document_join_undo(doc, undo);
+        } else {
+            ok = editor_document_replace_many(doc, batch.edits, count);
         }
     }
-    editor_document_join_undo(doc, undo);
-    wsap_cursors_normalize(cursors, doc);
+    if (ok) {
+        uint64_t inserted = 0;
+        for (size_t i = 0; i < count; ++i) {
+            inserted += batch.edits[i].length;
+            uint64_t caret = batch.edits[i].offset + inserted;
+            batch.set.items[i].anchor = batch.set.items[i].head = caret;
+            batch.set.items[i].has_preferred_col = false;
+        }
+    }
+    if (pad != local) free(pad);
+    end_batch(&batch, cursors, ok);
     return ok;
 }
 
@@ -3538,200 +3442,94 @@ bool wsap_edit_rewrap(struct wsap_cursors *cursors,
 }
 
 struct transpose_plan {
-    char bytes[16];
-    uint64_t offset;
-    uint64_t length;
-    uint64_t new_pos;
-    size_t cursor;
+    size_t index;
+    char bytes[8];
 };
+
+/* Read at most two code points even if the line is millions of bytes long. */
+static bool plan_transpose(const struct editor_text *text, struct wsap_cursor cur,
+                           struct editor_replacement *edit, struct transpose_plan *plan,
+                           uint32_t *row)
+{
+    struct editor_line line;
+    if (!wsap_cursor_empty(cur) || !editor_text_locate(text, cur.head, row, NULL) ||
+        !editor_text_line(text, *row, &line) || line.length < 2 || cur.head <= line.start)
+        return false;
+    uint64_t end = line.start + line.length;
+    uint64_t pivot = cur.head < end ? cur.head : text_utf8_prev(text, end);
+    if (pivot <= line.start) return false;
+    uint64_t first = text_utf8_prev(text, pivot);
+    uint64_t last = text_utf8_next(text, pivot);
+    if (first < line.start || last > end || last - first > sizeof(plan->bytes)) return false;
+    size_t left = (size_t)(pivot - first), right = (size_t)(last - pivot);
+    editor_text_copy(text, pivot, right, plan->bytes);
+    editor_text_copy(text, first, left, plan->bytes + right);
+    *edit = (struct editor_replacement){first, left + right, plan->bytes, left + right};
+    return true;
+}
 
 static bool transpose_sequential(struct wsap_cursors *cursors, struct editor_document *doc)
 {
     const struct editor_text *text = editor_document_text(doc);
     size_t undo = editor_document_mark_undo(doc);
     bool ok = true;
-    for (size_t i = cursors->count; i > 0; i--) {
-        size_t idx = i - 1;
-        if (!wsap_cursor_empty(cursors->items[idx])) {
-            continue;
-        }
-        uint64_t pos = cursors->items[idx].head;
-        uint32_t l = 0;
-        struct editor_line line;
-        if (!editor_text_locate(text, pos, &l, NULL) ||
-            !editor_text_line(text, l, &line)) {
-            continue;
-        }
-        char *buf = copy_line_bytes(text, l, &line);
-        if (!buf) {
-            ok = false;
-            break;
-        }
-        size_t rel = (size_t)(pos - line.start);
-        if (line.length < 2) {
-            free(buf);
-            continue;
-        }
-        size_t pivot = rel;
-        if (pivot == 0) {
-            free(buf);
-            continue;
-        }
-        if (pivot >= line.length) {
-            pivot = utf8_prev_pos(buf, (size_t)line.length);
-        }
-        size_t a_start = utf8_prev_pos(buf, pivot);
-        size_t a_len = pivot - a_start;
-        size_t b_len = utf8_char_len(buf, (size_t)line.length, pivot);
-        if (a_len == 0 || b_len == 0 || pivot + b_len > line.length) {
-            free(buf);
-            continue;
-        }
-        char swapped[16];
-        size_t total = a_len + b_len;
-        if (total > sizeof(swapped)) {
-            free(buf);
-            continue;
-        }
-        memcpy(swapped, buf + pivot, b_len);
-        memcpy(swapped + b_len, buf + a_start, a_len);
-        free(buf);
-        uint64_t new_pos = (rel >= line.length) ? (line.start + line.length)
-                                                : (line.start + a_start + total);
-        if (!apply_cursor_replace(cursors, doc, idx, line.start + a_start,
-                                  line.start + a_start + total, swapped, total,
-                                  new_pos, new_pos)) {
-            ok = false;
-            break;
-        }
+    for (size_t i = cursors->count; ok && i > 0; --i) {
+        struct editor_replacement edit;
+        struct transpose_plan plan;
+        uint32_t row;
+        if (!plan_transpose(text, cursors->items[i - 1], &edit, &plan, &row)) continue;
+        uint64_t end = edit.offset + edit.length;
+        ok = apply_cursor_replace(cursors, doc, i - 1, edit.offset, end, edit.bytes, edit.length,
+                                  end, end);
     }
     editor_document_join_undo(doc, undo);
     wsap_cursors_normalize(cursors, doc);
     return ok;
 }
 
-static bool transpose_many(struct wsap_cursors *cursors, struct editor_document *doc)
+bool wsap_edit_transpose(struct wsap_cursors *cursors, struct editor_document *doc)
 {
+    if (!cursors || !doc || editor_document_read_only(doc)) return false;
+    if (cursors->count <= 1) return transpose_sequential(cursors, doc);
+
     const struct editor_text *text = editor_document_text(doc);
-    struct wsap_cursor_snapshot set = {cursors->items, cursors->count, cursors->primary};
-    if (!normalize_items(&set, text, true)) return false;
-    size_t n = set.count;
-    if (n > SIZE_MAX / sizeof(struct transpose_plan) ||
-        n > SIZE_MAX / sizeof(struct editor_replacement) ||
-        n > SIZE_MAX / sizeof(struct wsap_cursor)) {
-        if (set.items != cursors->items) free(set.items);
+    struct cursor_batch batch;
+    struct transpose_plan local[8];
+    if (cursors->count > SIZE_MAX / sizeof(*local) || !begin_batch(&batch, cursors, text))
         return false;
-    }
-    struct transpose_plan local_plans[8];
-    struct editor_replacement local_edits[8];
-    struct wsap_cursor local_result[8];
-    struct transpose_plan *plans = n <= 8 ? local_plans : malloc(n * sizeof(*plans));
-    struct wsap_cursor *result = n <= 8 ? local_result : malloc(n * sizeof(*result));
-    bool ok = plans && result;
-    if (result) memcpy(result, set.items, n * sizeof(*result));
-    size_t plan_count = 0;
-    bool fallback = false;
-    uint32_t last_line = 0;
-    bool has_line = false;
-    uint64_t last_end = 0;
-    for (size_t i = 0; ok && i < n; ++i) {
-        if (!wsap_cursor_empty(set.items[i])) continue;
-        uint64_t pos = set.items[i].head;
-        uint32_t l = 0;
-        struct editor_line line;
-        if (!editor_text_locate(text, pos, &l, NULL) ||
-            !editor_text_line(text, l, &line)) continue;
-        if (line.length < 2) continue;
-        size_t length = (size_t)line.length;
-        size_t rel = (size_t)(pos - line.start);
-        size_t pivot = rel;
-        if (pivot == 0) continue;
-        if (pivot >= length) {
-            size_t start = length > 4 ? length - 4 : 0;
-            size_t window = length - start;
-            char tail[4];
-            editor_text_copy(text, line.start + start, window, tail);
-            pivot = start + utf8_prev_pos(tail, window);
+    struct transpose_plan *plans = batch.set.count <= 8 ? local :
+                                   malloc(batch.set.count * sizeof(*plans));
+    size_t count = 0;
+    bool ok = plans != NULL, overlap = false;
+    uint32_t previous = 0;
+    for (size_t i = 0; ok && i < batch.set.count; ++i) {
+        uint32_t row;
+        if (!plan_transpose(text, batch.set.items[i], &batch.edits[count], &plans[count], &row))
+            continue;
+        /* Swapping different-width characters can move another pivot on this line. */
+        if (count && row == previous) {
+            overlap = true;
+            break;
         }
-        size_t before_start = pivot > 4 ? pivot - 4 : 0;
-        size_t before_len = pivot - before_start;
-        char before[4];
-        if (before_len) editor_text_copy(text, line.start + before_start, before_len, before);
-        size_t a_start = before_start + utf8_prev_pos(before, before_len);
-        size_t a_len = pivot - a_start;
-        size_t remain = length > pivot ? length - pivot : 0;
-        size_t after_len = remain < 4 ? remain : 4;
-        char after[4];
-        if (after_len) editor_text_copy(text, line.start + pivot, after_len, after);
-        size_t b_len = utf8_char_len(after, after_len, 0);
-        if (a_len == 0 || b_len == 0 || pivot + b_len > length) continue;
-        size_t span = a_len + b_len;
-        if (span > sizeof(plans[0].bytes)) continue;
-        char swapped[16];
-        memcpy(swapped, after, b_len);
-        memcpy(swapped + b_len, before + (a_start - before_start), a_len);
-        uint64_t new_pos = (rel >= length) ? (line.start + length)
-                                           : (line.start + a_start + span);
-        uint64_t offset = line.start + a_start;
-        if (has_line && (l == last_line || offset <= last_end)) fallback = true;
-        has_line = true;
-        last_line = l;
-        last_end = offset + span;
-        plans[plan_count] = (struct transpose_plan){
-            .offset = offset,
-            .length = span,
-            .new_pos = new_pos,
-            .cursor = i,
-        };
-        memcpy(plans[plan_count].bytes, swapped, span);
-        plan_count++;
-        result[i].anchor = new_pos;
-        result[i].head = new_pos;
-        result[i].has_preferred_col = false;
+        previous = row;
+        plans[count++].index = i;
     }
-    if (ok && fallback) {
-        if (plans != local_plans) free(plans);
-        if (result != local_result) free(result);
-        adopt_snapshot(cursors, &set);
-        if (set.items != cursors->items) free(set.items);
-        return transpose_sequential(cursors, doc);
-    }
-    struct editor_replacement *edits =
-        plan_count <= 8 ? local_edits : malloc(plan_count * sizeof(*edits));
-    if (ok && plan_count && !edits) ok = false;
-    if (ok) {
-        for (size_t i = 0; i < plan_count; ++i) {
-            edits[i] = (struct editor_replacement){
-                plans[i].offset,
-                plans[i].length,
-                plans[i].bytes,
-                (size_t)plans[i].length,
-            };
+    if (ok && !overlap && count) ok = editor_document_replace_many(doc, batch.edits, count);
+    if (ok && !overlap) {
+        for (size_t i = 0; i < count; ++i) {
+            uint64_t end = batch.edits[i].offset + batch.edits[i].length;
+            struct wsap_cursor *cur = &batch.set.items[plans[i].index];
+            cur->anchor = cur->head = end;
+            cur->has_preferred_col = false;
         }
-        ok = !plan_count || editor_document_replace_many(doc, edits, plan_count);
     }
-    if (ok) {
-        memcpy(cursors->items, result, n * sizeof(*result));
-        cursors->count = n;
-        cursors->primary = set.primary;
-        wsap_cursors_normalize(cursors, doc);
-    }
-    if (plans != local_plans) free(plans);
-    if (result != local_result) free(result);
-    if (edits != local_edits) free(edits);
-    if (set.items != cursors->items) free(set.items);
+    if (plans != local) free(plans);
+    end_batch(&batch, cursors, ok);
+    if (overlap) return transpose_sequential(cursors, doc);
+    if (ok) wsap_cursors_normalize(cursors, doc);
     return ok;
 }
 
-bool wsap_edit_transpose(struct wsap_cursors *cursors,
-                         struct editor_document *doc)
-{
-    if (!cursors || !doc || editor_document_read_only(doc)) {
-        return false;
-    }
-    if (cursors->count > 1) return transpose_many(cursors, doc);
-    return transpose_sequential(cursors, doc);
-}
 bool wsap_edit_toggle_line_comment(struct wsap_cursors *cursors,
                                    struct editor_document *doc,
                                    const char *prefix)
@@ -3878,313 +3676,89 @@ bool wsap_edit_toggle_line_comment(struct wsap_cursors *cursors,
     return ok;
 }
 
-static bool toggle_block_comment_sequential(struct wsap_cursors *cursors, struct editor_document *doc,
-                                            const char *open, const char *close);
-
-struct block_span {
-    uint64_t s;
-    uint64_t e;
-    size_t cursor;
-    size_t comp;
-    uint32_t line;
+struct comment_tokens {
+    const char *open, *close;
+    size_t olen, clen;
 };
 
-struct block_comp {
-    uint64_t s;
-    uint64_t e;
-    char *bytes;
-    size_t len;
-    uint64_t anchor;
-    uint64_t head;
+struct comment_plan {
+    char local[64];
+    char *heap;
 };
 
-static int cmp_block_span(const void *pa, const void *pb)
+static bool comment_span(const struct editor_text *text, struct wsap_cursor cur,
+                         uint64_t *start, uint64_t *end, uint32_t *row)
 {
-    const struct block_span *a = pa, *b = pb;
-    if (a->s != b->s) return a->s < b->s ? -1 : 1;
-    if (a->e != b->e) return a->e < b->e ? -1 : 1;
-    return a->cursor < b->cursor ? -1 : a->cursor > b->cursor ? 1 : 0;
-}
-
-static bool block_span_overlaps(const struct block_comp *comp, uint64_t s, uint64_t e)
-{
-    if (s == comp->s && e == comp->e) return true;
-    uint64_t lo = s > comp->s ? s : comp->s;
-    uint64_t hi = e < comp->e ? e : comp->e;
-    if (lo <= hi) return true;
-    if (comp->s == comp->e && s <= comp->s && comp->s <= e) return true;
-    if (s == e && comp->s <= s && s <= comp->e) return true;
-    return false;
-}
-
-static bool build_block_replacement(const struct editor_text *text, uint64_t s, uint64_t e,
-                                    const char *open, size_t olen, const char *close, size_t clen,
-                                    char **out_bytes, size_t *out_len)
-{
-    *out_bytes = NULL;
-    *out_len = 0;
-    if (e < s || e - s > SIZE_MAX) return false;
-    size_t rlen = (size_t)(e - s);
-    char *buf = malloc(rlen + 1);
-    if (!buf) return false;
-    if (rlen) editor_text_copy(text, s, rlen, buf);
-    buf[rlen] = '\0';
-    size_t ls = 0;
-    while (ls < rlen && (buf[ls] == ' ' || buf[ls] == '\t')) ls++;
-    size_t le = rlen;
-    while (le > ls && (buf[le - 1] == ' ' || buf[le - 1] == '\t')) le--;
-    if (le - ls >= olen && le - ls - olen >= clen &&
-        memcmp(buf + ls, open, olen) == 0 && memcmp(buf + le - clen, close, clen) == 0) {
-        size_t inner_s = ls + olen;
-        size_t inner_e = le - clen;
-        if (inner_s < inner_e && buf[inner_s] == ' ') inner_s++;
-        if (inner_e > inner_s && buf[inner_e - 1] == ' ') inner_e--;
-        size_t new_len = inner_e - inner_s;
-        if (new_len) {
-            char *bytes = malloc(new_len);
-            if (!bytes) {
-                free(buf);
-                return false;
-            }
-            memcpy(bytes, buf + inner_s, new_len);
-            *out_bytes = bytes;
-        }
-        *out_len = new_len;
-        free(buf);
-        return true;
-    }
-    if (olen > SIZE_MAX - 1 - clen || rlen > SIZE_MAX - (olen + clen + 2)) {
-        free(buf);
-        return false;
-    }
-    size_t new_len = olen + 1 + rlen + 1 + clen;
-    char *wrapped = malloc(new_len);
-    if (!wrapped) {
-        free(buf);
-        return false;
-    }
-    size_t off = 0;
-    memcpy(wrapped + off, open, olen);
-    off += olen;
-    wrapped[off++] = ' ';
-    if (rlen) memcpy(wrapped + off, buf, rlen);
-    off += rlen;
-    wrapped[off++] = ' ';
-    memcpy(wrapped + off, close, clen);
-    off += clen;
-    free(buf);
-    *out_bytes = wrapped;
-    *out_len = off;
+    *start = wsap_cursor_start(cur);
+    *end = wsap_cursor_end(cur);
+    if (!editor_text_locate(text, *start, row, NULL)) return false;
+    if (*start != *end) return true;
+    struct editor_line line;
+    if (!editor_text_line(text, *row, &line)) return false;
+    *start = line.start;
+    *end = line.start + line.length;
     return true;
 }
 
-static bool block_comment_many(struct wsap_cursors *cursors, struct editor_document *doc,
-                               const char *open, const char *close)
+static bool plan_comment(const struct editor_text *text, uint64_t start, uint64_t end,
+                         const struct comment_tokens *tokens, struct comment_plan *plan,
+                         struct editor_replacement *edit)
 {
-    const struct editor_text *text = editor_document_text(doc);
-    struct wsap_cursor_snapshot set = {cursors->items, cursors->count, cursors->primary};
-    if (!normalize_items(&set, text, true)) return false;
-    size_t n = set.count;
-    if (n > SIZE_MAX / sizeof(struct block_span) ||
-        n > SIZE_MAX / sizeof(struct block_comp) ||
-        n > SIZE_MAX / sizeof(struct wsap_cursor) ||
-        n > SIZE_MAX / sizeof(struct editor_replacement)) {
-        if (set.items != cursors->items) free(set.items);
+    size_t olen = tokens->olen, clen = tokens->clen;
+    if (end < start || end > editor_text_length(text) || olen > SIZE_MAX - 2 ||
+        clen > SIZE_MAX - 2 - olen || end - start > SIZE_MAX - 2 - olen - clen)
         return false;
+    size_t length = (size_t)(end - start);
+    size_t size = olen + 1 + length + 1 + clen;
+    plan->heap = size > sizeof(plan->local) ? malloc(size) : NULL;
+    char *buf = size <= sizeof(plan->local) ? plan->local : plan->heap;
+    if (!buf) return false;
+
+    /* Reserve both delimiters around the original bytes. Uncommenting can
+     * borrow the inner slice until the document has copied the replacement. */
+    char *body = buf + olen + 1;
+    editor_text_copy(text, start, length, body);
+    size_t left = 0, right = length;
+    while (left < right && is_blank(body[left])) ++left;
+    while (right > left && is_blank(body[right - 1])) --right;
+    if (right - left >= olen + clen && !memcmp(body + left, tokens->open, olen) &&
+        !memcmp(body + right - clen, tokens->close, clen)) {
+        left += olen;
+        right -= clen;
+        if (left < right && body[left] == ' ') ++left;
+        if (right > left && body[right - 1] == ' ') --right;
+        *edit = (struct editor_replacement){start, length, body + left, right - left};
+    } else {
+        memcpy(buf, tokens->open, olen);
+        buf[olen] = body[length] = ' ';
+        memcpy(body + length + 1, tokens->close, clen);
+        *edit = (struct editor_replacement){start, length, buf, size};
     }
-    size_t olen = strlen(open), clen = strlen(close);
-    struct block_span local_spans[8];
-    struct block_comp local_comps[8];
-    struct wsap_cursor local_result[8];
-    struct editor_replacement local_edits[8];
-    struct block_span *spans = n <= 8 ? local_spans : malloc(n * sizeof(*spans));
-    struct block_comp *comps = n <= 8 ? local_comps : malloc(n * sizeof(*comps));
-    struct wsap_cursor *result = n <= 8 ? local_result : malloc(n * sizeof(*result));
-    bool ok = spans && comps && result;
-    if (result) memcpy(result, set.items, n * sizeof(*result));
-    size_t span_count = 0;
-    for (size_t i = 0; ok && i < n; ++i) {
-        uint64_t s = wsap_cursor_start(set.items[i]);
-        uint64_t e = wsap_cursor_end(set.items[i]);
-        if (s == e) {
-            uint32_t l = 0;
-            struct editor_line line;
-            if (!editor_text_locate(text, s, &l, NULL) ||
-                !editor_text_line(text, l, &line)) continue;
-            s = line.start;
-            e = line.start + line.length;
-        }
-        uint32_t line = 0;
-        editor_text_locate(text, s, &line, NULL);
-        spans[span_count++] = (struct block_span){s, e, i, 0, line};
-    }
-    if (ok && span_count > 1) qsort(spans, span_count, sizeof(*spans), cmp_block_span);
-    bool force_shadow = false;
-    for (size_t i = 1; ok && i < span_count; ++i)
-        if (spans[i].line == spans[i - 1].line) force_shadow = true;
-    size_t comp_count = 0;
-    for (size_t i = 0; ok && i < span_count; ++i) {
-        if (comp_count && block_span_overlaps(&comps[comp_count - 1], spans[i].s, spans[i].e)) {
-            if (spans[i].e > comps[comp_count - 1].e) comps[comp_count - 1].e = spans[i].e;
-            spans[i].comp = comp_count - 1;
-        } else {
-            comps[comp_count] = (struct block_comp){
-                .s = spans[i].s,
-                .e = spans[i].e,
-                .bytes = NULL,
-                .len = 0,
-                .anchor = 0,
-                .head = 0,
-            };
-            spans[i].comp = comp_count;
-            comp_count++;
-        }
-    }
-    if (ok && (force_shadow || comp_count < span_count)) {
-        if (spans != local_spans) free(spans);
-        if (comps != local_comps) free(comps);
-        if (result != local_result) free(result);
-        adopt_snapshot(cursors, &set);
-        if (set.items != cursors->items) free(set.items);
-        return toggle_block_comment_sequential(cursors, doc, open, close);
-    }
-    size_t built = 0;
-    for (size_t i = 0; ok && i < comp_count; ++i) {
-        if (!build_block_replacement(text, comps[i].s, comps[i].e, open, olen, close, clen,
-                                     &comps[i].bytes, &comps[i].len)) {
-            ok = false;
-            break;
-        }
-        built++;
-    }
-    struct editor_replacement *edits =
-        comp_count <= 8 ? local_edits : malloc(comp_count * sizeof(*edits));
-    if (ok && comp_count && !edits) ok = false;
-    if (ok) {
-        for (size_t i = 0; i < comp_count; ++i) {
-            edits[i] = (struct editor_replacement){
-                comps[i].s,
-                comps[i].e - comps[i].s,
-                comps[i].bytes,
-                comps[i].len,
-            };
-        }
-        ok = !comp_count || editor_document_replace_many(doc, edits, comp_count);
-    }
-    if (ok) {
-        uint64_t inserted = 0, removed = 0;
-        for (size_t i = 0; i < comp_count; ++i) {
-            uint64_t start = comps[i].s - removed + inserted;
-            comps[i].anchor = start;
-            comps[i].head = start + comps[i].len;
-            removed += comps[i].e - comps[i].s;
-            inserted += comps[i].len;
-        }
-        for (size_t i = 0; i < span_count; ++i) {
-            size_t c = spans[i].comp;
-            struct wsap_cursor *cur = &result[spans[i].cursor];
-            cur->anchor = comps[c].anchor;
-            cur->head = comps[c].head;
-            cur->has_preferred_col = false;
-        }
-        memcpy(cursors->items, result, n * sizeof(*result));
-        cursors->count = n;
-        cursors->primary = set.primary;
-        wsap_cursors_normalize(cursors, doc);
-    }
-    for (size_t i = 0; i < built; ++i) free(comps[i].bytes);
-    if (spans != local_spans) free(spans);
-    if (comps != local_comps) free(comps);
-    if (result != local_result) free(result);
-    if (edits != local_edits) free(edits);
-    if (set.items != cursors->items) free(set.items);
-    return ok;
+    return true;
 }
 
-static bool toggle_block_comment_sequential(struct wsap_cursors *cursors,
-                                            struct editor_document *doc,
-                                            const char *open, const char *close)
+static bool comment_sequential(struct wsap_cursors *cursors, struct editor_document *doc,
+                               const struct comment_tokens *tokens)
 {
-    if (!cursors || !doc || editor_document_read_only(doc) || !open || !close ||
-        open[0] == '\0' || close[0] == '\0') {
-        return false;
-    }
     const struct editor_text *text = editor_document_text(doc);
-    size_t olen = strlen(open);
-    size_t clen = strlen(close);
     size_t undo = editor_document_mark_undo(doc);
     bool ok = true;
-    for (size_t i = cursors->count; i > 0; i--) {
-        size_t idx = i - 1;
-        uint64_t s = wsap_cursor_start(cursors->items[idx]);
-        uint64_t e = wsap_cursor_end(cursors->items[idx]);
-        if (s == e) {
-            uint32_t l = 0;
-            struct editor_line line;
-            if (!editor_text_locate(text, s, &l, NULL) ||
-                !editor_text_line(text, l, &line)) {
-                continue;
-            }
-            s = line.start;
-            e = line.start + line.length;
+    for (size_t i = cursors->count; ok && i > 0; --i) {
+        uint32_t row;
+        uint64_t start, end;
+        struct wsap_cursor cur = cursors->items[i - 1];
+        if (!comment_span(text, cur, &start, &end, &row)) {
+            /* A later caret can already have unwrapped this entire line. */
+            ok = wsap_cursor_empty(cur);
+            continue;
         }
-        size_t rlen = (size_t)(e - s);
-        char *buf = malloc(rlen + 1);
-        if (!buf) {
-            ok = false;
-            break;
-        }
-        if (rlen > 0) {
-            editor_text_copy(text, s, rlen, buf);
-        }
-        buf[rlen] = '\0';
-
-        size_t ls = 0;
-        while (ls < rlen && (buf[ls] == ' ' || buf[ls] == '\t')) {
-            ls++;
-        }
-        size_t le = rlen;
-        while (le > ls && (buf[le - 1] == ' ' || buf[le - 1] == '\t')) {
-            le--;
-        }
-        if (le - ls >= olen + clen &&
-            memcmp(buf + ls, open, olen) == 0 &&
-            memcmp(buf + le - clen, close, clen) == 0) {
-            size_t inner_s = ls + olen;
-            size_t inner_e = le - clen;
-            if (inner_s < inner_e && buf[inner_s] == ' ') {
-                inner_s++;
-            }
-            if (inner_e > inner_s && buf[inner_e - 1] == ' ') {
-                inner_e--;
-            }
-            size_t new_len = inner_e - inner_s;
-            ok = apply_cursor_replace(cursors, doc, idx, s, e, buf + inner_s,
-                                      new_len, s, s + new_len);
-        } else {
-            size_t new_len = olen + 1 + rlen + 1 + clen;
-            char *wrapped = malloc(new_len + 1);
-            if (!wrapped) {
-                free(buf);
-                ok = false;
-                break;
-            }
-            size_t off = 0;
-            memcpy(wrapped + off, open, olen);
-            off += olen;
-            wrapped[off++] = ' ';
-            memcpy(wrapped + off, buf, rlen);
-            off += rlen;
-            wrapped[off++] = ' ';
-            memcpy(wrapped + off, close, clen);
-            off += clen;
-            ok = apply_cursor_replace(cursors, doc, idx, s, e, wrapped, off,
-                                      s, s + off);
-            free(wrapped);
-        }
-        free(buf);
-        if (!ok) {
-            break;
+        struct comment_plan plan;
+        struct editor_replacement edit;
+        ok = plan_comment(text, start, end, tokens, &plan, &edit);
+        if (ok) {
+            ok = apply_cursor_replace(cursors, doc, i - 1, start, end, edit.bytes, edit.length,
+                                      start, start + edit.length);
+            free(plan.heap);
         }
     }
     editor_document_join_undo(doc, undo);
@@ -4197,11 +3771,55 @@ bool wsap_edit_toggle_block_comment(struct wsap_cursors *cursors,
                                     const char *open, const char *close)
 {
     if (!cursors || !doc || editor_document_read_only(doc) || !open || !close ||
-        open[0] == '\0' || close[0] == '\0') {
+        !*open || !*close) return false;
+    struct comment_tokens tokens = {open, close, strlen(open), strlen(close)};
+    if (cursors->count <= 1) return comment_sequential(cursors, doc, &tokens);
+
+    const struct editor_text *text = editor_document_text(doc);
+    struct cursor_batch batch;
+    struct comment_plan local[8];
+    if (cursors->count > SIZE_MAX / sizeof(*local) || !begin_batch(&batch, cursors, text))
         return false;
+    size_t count = batch.set.count;
+    struct comment_plan *plans = count <= 8 ? local : malloc(count * sizeof(*plans));
+    size_t built = 0;
+    uint32_t previous = 0;
+    uint64_t limit = 0;
+    bool ok = plans != NULL, overlap = false;
+    for (size_t i = 0; ok && i < count; ++i) {
+        uint32_t row;
+        uint64_t start, end;
+        ok = comment_span(text, batch.set.items[i], &start, &end, &row);
+        if (!ok) break;
+        /* Carets in a CRLF pair may refer to the same line after expansion. */
+        if (i && (row == previous || start <= limit)) {
+            overlap = true;
+            break;
+        }
+        previous = row;
+        limit = end;
+        ok = plan_comment(text, start, end, &tokens, &plans[i], &batch.edits[i]);
+        if (ok) ++built;
     }
-    if (cursors->count > 1) return block_comment_many(cursors, doc, open, close);
-    return toggle_block_comment_sequential(cursors, doc, open, close);
+    if (ok && !overlap) ok = editor_document_replace_many(doc, batch.edits, count);
+    if (ok && !overlap) {
+        uint64_t removed = 0, inserted = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const struct editor_replacement *edit = &batch.edits[i];
+            struct wsap_cursor *cur = &batch.set.items[i];
+            cur->anchor = edit->offset - removed + inserted;
+            cur->head = cur->anchor + edit->length;
+            cur->has_preferred_col = false;
+            removed += edit->remove;
+            inserted += edit->length;
+        }
+    }
+    for (size_t i = 0; i < built; ++i) free(plans[i].heap);
+    if (plans != local) free(plans);
+    end_batch(&batch, cursors, ok);
+    if (overlap) return comment_sequential(cursors, doc, &tokens);
+    if (ok) wsap_cursors_normalize(cursors, doc);
+    return ok;
 }
 
 /* --- Kill ring --- */
