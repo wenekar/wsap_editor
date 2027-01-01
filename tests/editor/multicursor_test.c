@@ -573,6 +573,21 @@ static void test_insert_batches_and_read_only(void)
     assert_doc_eq(doc, "abc");
     editor_document_destroy(doc);
 
+    /* A single-cursor insert inside a UTF-8 sequence aligns down and still
+     * coalesces consecutive keystrokes into one undo step. */
+    doc = doc_with("\xE4\xB8\xAD");
+    wsap_cursors_set(&cs, 2, 2);
+    assert(wsap_edit_insert(&cs, doc, "x", 1));
+    assert_doc_eq(doc, "x\xE4\xB8\xAD");
+    assert(cs.count == 1 && cs.items[0].anchor == 1 && cs.items[0].head == 1);
+    assert(wsap_edit_insert(&cs, doc, "y", 1));
+    assert_doc_eq(doc, "xy\xE4\xB8\xAD");
+    assert(editor_document_undo(doc, NULL));
+    assert_doc_eq(doc, "\xE4\xB8\xAD");
+    assert(editor_document_redo(doc, NULL));
+    assert_doc_eq(doc, "xy\xE4\xB8\xAD");
+    editor_document_destroy(doc);
+
     /* More than eight cursors use the heap batch path with one undo step. */
     enum { BATCH = 1000 };
     char *original = malloc(2 * BATCH + 1);

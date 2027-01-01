@@ -1843,8 +1843,13 @@ bool wsap_edit_insert(struct wsap_cursors *cursors,
     if (cursors->count > 1) return insert_many(cursors, doc, utf8, len);
     /* Keep consecutive single-cursor keystrokes in the same typing undo group. */
     if (cursors->count) {
-        uint64_t start = wsap_cursor_start(cursors->items[0]);
-        uint64_t end = wsap_cursor_end(cursors->items[0]);
+        const struct editor_text *text = editor_document_text(doc);
+        struct wsap_cursor *cur = &cursors->items[0];
+        bool empty = wsap_cursor_empty(*cur);
+        cur->head = text_clamp_utf8(text, cur->head);
+        cur->anchor = empty ? cur->head : text_clamp_utf8(text, cur->anchor);
+        uint64_t start = wsap_cursor_start(*cur);
+        uint64_t end = wsap_cursor_end(*cur);
         if (!apply_cursor_replace(cursors, doc, 0, start, end, utf8, len,
                                   start + len, start + len)) return false;
     }
