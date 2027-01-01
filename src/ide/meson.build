@@ -38,7 +38,7 @@ if system != 'windows'
     ide_src += files('process/posix.c')
 endif
 if system == 'darwin'
-    ide_src += files('login_env.c')
+    ide_src += files('login_env.c', '../platform/macos/trash.m')
 endif
 
 default_keymap = {

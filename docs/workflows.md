@@ -6,6 +6,8 @@ In Files, select a folder to expand or collapse it and keep keyboard focus in th
 Delete or Backspace asks to move the selected item to Trash. **Delete** in the context menu
 asks to remove it permanently, including the contents of a folder. Press `Escape` to cancel.
 If the contents change while the dialog is open, select the item again to review it.
+To restore an item, open Trash on Linux or macOS, or Recycle Bin on Windows. Setting
+`XDG_DATA_HOME` on macOS selects the Trash directory under that path.
 
 Text files larger than 50 MiB open as read-only snapshots. You can scroll, search, select,
 and copy. The editor skips wrapping, the minimap, syntax analysis, Git annotations, and

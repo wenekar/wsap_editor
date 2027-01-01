@@ -165,8 +165,9 @@ void wsap_removal_destroy(struct wsap_removal *removal);
  * refreshes proj. Returns false on a removal or refresh failure. */
 bool wsap_project_delete_permanent(wsap_project *proj, const char *path);
 
-/* Moves the entry itself to the Windows Recycle Bin or to XDG Trash with
- * matching metadata. Returns false on cancellation, move, or refresh failure. */
+/* Moves the entry itself to the Windows Recycle Bin, Finder Trash, or XDG
+ * Trash. An explicit XDG_DATA_HOME selects XDG Trash on macOS too.
+ * Returns false on cancellation, move, or refresh failure. */
 bool wsap_project_trash(wsap_project *proj, const char *path);
 
 /* Moves the supplied repository-relative file names to Trash, stopping at

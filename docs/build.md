@@ -14,6 +14,8 @@ build/src/app/wsap_editor --dir .
 
 After pulling updates that change a dependency pin in `subprojects/*.wrap`, run `meson subprojects update --reset` from `wsap_editor` before rebuilding.
 
+A manual run of the [CI workflow](../.github/workflows/build.yml) runs the Linux suite and the native Apple silicon suite. The macOS Trash test moves a file and a folder to Finder’s Trash, restores each item, and checks the file contents.
+
 ## Package the macOS app
 
 From a clean checkout, build `wsap_editor.app` for the processor of your Mac. The script also needs CMake. It builds the libraries itself, so the app runs on macOS 14 or newer without Homebrew.

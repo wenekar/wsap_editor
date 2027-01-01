@@ -63,7 +63,7 @@ ide_test_src = files(
     'ide/watcher_test.c',
 )
 if system == 'darwin'
-    ide_test_src += files('ide/login_env_test.c')
+    ide_test_src += files('ide/login_env_test.c', 'ide/trash_macos_test.m')
 endif
 
 foreach source : ide_test_src

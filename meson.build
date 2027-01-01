@@ -87,7 +87,7 @@ core_deps = [m_dep, dl_dep, thread_dep]
 feature_deps = core_deps + [yyjson_dep, md4c_dep]
 feature_defines = []
 if system == 'darwin'
-    feature_deps += [dependency('appleframeworks', modules: ['CoreFoundation', 'CoreServices'])]
+    feature_deps += [dependency('appleframeworks', modules: ['CoreFoundation', 'CoreServices', 'Foundation'])]
 endif
 
 if pcre2_dep.found()

@@ -11,6 +11,9 @@
 #include "ide/project.h"
 #include "ide/glob_internal.h"
 #include "platform/path.h"
+#ifdef __APPLE__
+#include "platform/macos/trash.h"
+#endif
 #ifdef _WIN32
 #include "platform/win32/shell.h"
 #else
@@ -1427,25 +1430,12 @@ static int reserve_trash_entry(const char *base, char **dest, char **info)
     free(meta);
     return fd;
 }
-#endif
 
-static bool trash_entry(wsap_project *proj, const char *path, const copy_list *reviewed)
+static bool trash_xdg(const char *entry, const copy_list *reviewed)
 {
-    if (!proj || (reviewed && !tree_unchanged(reviewed))) return false;
-    char *entry = wsap_project_absolute_entry_path(path);
-    if (!entry || !path_exists(entry)) {
-        free(entry);
-        return false;
-    }
-#ifdef _WIN32
-    bool moved = wsap_win_recycle(entry);
-#else
     char *dest = NULL, *info = NULL;
     int fd = reserve_trash_entry(path_basename(entry), &dest, &info);
-    if (fd < 0) {
-        free(entry);
-        return false;
-    }
+    if (fd < 0) return false;
     char *enc = percent_encode_path(entry);
     time_t now = time(NULL);
     struct tm tm_buf;
@@ -1461,6 +1451,25 @@ static bool trash_entry(wsap_project *proj, const char *path, const copy_list *r
     if (!moved && !copied) unlink(info);
     free(info);
     free(dest);
+    return moved;
+}
+#endif
+
+static bool trash_entry(wsap_project *proj, const char *path, const copy_list *reviewed)
+{
+    if (!proj || (reviewed && !tree_unchanged(reviewed))) return false;
+    char *entry = wsap_project_absolute_entry_path(path);
+    if (!entry || !path_exists(entry)) {
+        free(entry);
+        return false;
+    }
+#ifdef _WIN32
+    bool moved = wsap_win_recycle(entry);
+#elif defined(__APPLE__)
+    const char *xdg = getenv("XDG_DATA_HOME");
+    bool moved = xdg && *xdg ? trash_xdg(entry, reviewed) : wsap_macos_trash(entry);
+#else
+    bool moved = trash_xdg(entry, reviewed);
 #endif
     if (moved) forget_paths(proj, entry, false);
     free(entry);
