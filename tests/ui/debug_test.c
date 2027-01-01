@@ -4,7 +4,7 @@
 #endif
 
 #include "ide/debug/js.h"
-#include "platform/process.h"
+#include "ide/process/subprocess.h"
 #include "ui/debug.h"
 #include "ui/dispatch.h"
 #include "ui/modals.h"
@@ -50,6 +50,22 @@ static void answer(int seq, const char *command)
     write_frame(stdout, text);
 }
 
+static void append_event(const char *path, const char *event)
+{
+    FILE *file = fopen(path, "ab");
+    assert(file && fputs(event, file) >= 0 && fputc('\n', file) != EOF && !fclose(file));
+}
+
+static int end_session(const char *request)
+{
+    const char *terminate = !strcmp(request, "launch") ? "\"terminateDebuggee\":true"
+                                                       : "\"terminateDebuggee\":false";
+    int seq = next_request("disconnect", terminate);
+    append_event(getenv("WSAP_TEST_DISCONNECTS"), request);
+    answer(seq, "disconnect");
+    return 0;
+}
+
 static int fake_debugger(void)
 {
 #ifdef _WIN32
@@ -60,9 +76,7 @@ static int fake_debugger(void)
     const char *start = getenv("WSAP_TEST_START");
     if (!start) start = "launch";
     answer(next_request(start, strcmp(start, "launch") ? "\"pid\":" : "/out/app\""), start);
-    char *body;
-    while (read_frame(stdin, &body, NULL)) free(body);
-    return 0;
+    return end_session(start);
 }
 
 #ifndef _WIN32
@@ -77,19 +91,17 @@ static int listen_locally(int *port)
     return fd;
 }
 
-static void open_inspector(int signal)
-{
-    int port;
-    (void)signal;
-    (void)listen_locally(&port);
-}
-
 /* Stands in for Node.js, either as the js-debug server or as a program without an inspector. */
 static int fake_node(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "program")) {
-        assert(signal(SIGUSR1, open_inspector) != SIG_ERR);
+        sigset_t request;
+        int received, port;
+        assert(!sigemptyset(&request) && !sigaddset(&request, SIGUSR1));
+        assert(!sigprocmask(SIG_BLOCK, &request, NULL));
         assert(putchar('r') == 'r' && !fflush(stdout));
+        assert(!sigwait(&request, &received) && received == SIGUSR1);
+        (void)listen_locally(&port);
         for (;;) pause();
     }
     assert(argc == 5 && strstr(argv[2], "/src/dapDebugServer.js"));
@@ -101,17 +113,14 @@ static int fake_node(int argc, char **argv)
     answer(next_request("initialize", NULL), "initialize");
     const char *start = getenv("WSAP_TEST_START");
     answer(next_request(start, "\"type\":\"pwa-node\""), start);
-    char *body;
-    while (read_frame(stdin, &body, NULL)) free(body);
-    return 0;
+    return end_session(start);
 }
 #endif
 
 /* The command "build STATUS FILE" adds a line to FILE. */
 static int fake_build(const char *status, const char *path)
 {
-    FILE *file = fopen(path, "ab");
-    assert(file && fputs("built\n", file) >= 0 && !fclose(file));
+    append_event(path, "built");
     return atoi(status);
 }
 
@@ -119,9 +128,37 @@ static int fake_build(const char *status, const char *path)
 
 static char self[PATH_MAX], root[PATH_MAX], built[2 * PATH_MAX];
 
-static void tick(wsap_ide *ide, unsigned i)
+/* A mock adapter can abort after launch without failing its parent process. */
+static void check_disconnects(const char *expected)
 {
-    assert(i < 8000 && "The program timed out");
+    const char *path = getenv("WSAP_TEST_DISCONNECTS");
+    FILE *file = fopen(path, "rb");
+    char events[128] = {0};
+    assert(file && fread(events, 1, sizeof(events), file) < sizeof(events));
+    assert(!ferror(file) && !fclose(file));
+    assert(!strcmp(events, expected) && !remove(path));
+}
+
+static void report_timeout(wsap_ide *ide, int line, const char *condition)
+{
+    fprintf(stderr, "%s:%d timed out waiting for %s (pending %d, DAP state %d, exit %d, toast '%s')\n",
+            __FILE__, line, condition, !!ide->pending_launch, (int)wsap_dap_get_state(ide->dap),
+            wsap_dap_exit_code(ide->dap), ide->toast_text);
+    size_t count = wsap_dap_console_count(ide->dap);
+    for (size_t i = 0; i < count; ++i)
+        fprintf(stderr, "%s\n", wsap_dap_console_get(ide->dap, i));
+    abort();
+}
+
+#define WAIT(condition) do { \
+    for (unsigned i = 0; !(condition); ++i) { \
+        if (i == 8000) report_timeout(ide, __LINE__, #condition); \
+        tick(ide); \
+    } \
+} while (0)
+
+static void tick(wsap_ide *ide)
+{
     for (size_t t = 0; t < ide->dock_term_count; t++) wsap_term_pump(ide->dock_terms[t].term);
     wsap_ide_poll_io(ide);
     nanosleep(&(struct timespec){0, 1000000L}, NULL);
@@ -202,22 +239,23 @@ static void test_build(wsap_ide *ide)
         nanosleep(&(struct timespec){0, 1000000L}, NULL);
     }
     assert(wsap_debug_needs_poll(ide) && wsap_ide_poll_delay_ms(ide, 1) == WSAP_IDE_POLL_MS);
-    for (unsigned i = 0; ide->pending_launch; i++) tick(ide, i);
+    WAIT(!ide->pending_launch);
     assert(builds() == before + 1 && ide->dock_term_count == terminals);
-    for (unsigned i = 0; wsap_dap_get_state(ide->dap) != WSAP_DAP_RUNNING; i++) tick(ide, i);
+    WAIT(wsap_dap_get_state(ide->dap) == WSAP_DAP_RUNNING);
 
     /* A restart ends the program before it builds again. */
     assert(wsap_dispatch_action(ide, WSAP_ACT_DEBUGGER_RERUN, NULL));
     assert(ide->pending_launch && wsap_dap_poll_fd(ide->dap) < 0);
-    for (unsigned i = 0; ide->pending_launch; i++) tick(ide, i);
+    WAIT(!ide->pending_launch);
     assert(builds() == before + 2 && wsap_dap_poll_fd(ide->dap) >= 0);
+    WAIT(wsap_dap_get_state(ide->dap) == WSAP_DAP_RUNNING);
     assert(wsap_dispatch_action(ide, WSAP_ACT_DEBUGGER_STOP, NULL));
 
     /* The output of a failed build stays open until the next build. */
     configure_command("3");
     for (int run = 0; run < 2; run++) {
         start_first(ide);
-        for (unsigned i = 0; ide->pending_launch; i++) tick(ide, i);
+        WAIT(!ide->pending_launch);
         assert(!strcmp(ide->toast_text, "Build failed") && ide->dock_term_count == terminals + 1);
         assert(wsap_dap_poll_fd(ide->dap) < 0);
     }
@@ -231,7 +269,7 @@ static void test_build(wsap_ide *ide)
     start_first(ide);
     assert(ide->pending_launch);
     wsap_ide_close_dock_terminal(ide, ide->dock_term_active);
-    tick(ide, 0);
+    tick(ide);
     assert(!ide->pending_launch && wsap_dap_poll_fd(ide->dap) < 0);
 
     configure("{\"command\":\"no such program\"}");
@@ -248,8 +286,9 @@ static void test_build(wsap_ide *ide)
     configure("\"Compile\"");
     before = builds();
     start_first(ide);
-    for (unsigned i = 0; ide->pending_launch; i++) tick(ide, i);
+    WAIT(!ide->pending_launch);
     assert(builds() == before + 1 && wsap_dap_poll_fd(ide->dap) >= 0);
+    WAIT(wsap_dap_get_state(ide->dap) == WSAP_DAP_RUNNING);
     assert(wsap_dap_stop(ide->dap));
     remove_file(".wsap/debug.json");
 }
@@ -314,7 +353,7 @@ static void test_suggestion(wsap_ide *ide)
     assert(wsap_modals_confirm(ide, false) && wsap_modals_confirm(ide, false));
     assert(wsap_settings_is_path_trusted(&ide->settings, root) && ide->pending_launch);
     assert(!editor_document_modified(tab->editor->doc));
-    for (unsigned i = 0; wsap_dap_get_state(ide->dap) != WSAP_DAP_RUNNING; i++) tick(ide, i);
+    WAIT(wsap_dap_get_state(ide->dap) == WSAP_DAP_RUNNING);
     assert(builds() == before + 1 && !strcmp(wsap_dap_direct_launch(ide->dap)->label, "out/app"));
 
     /* A restart saves the source again and repeats the build. */
@@ -322,12 +361,11 @@ static void test_suggestion(wsap_ide *ide)
     assert(editor_document_modified(tab->editor->doc));
     assert(wsap_dispatch_action(ide, WSAP_ACT_DEBUGGER_RERUN, NULL));
     assert(!editor_document_modified(tab->editor->doc));
-    for (unsigned i = 0; ide->pending_launch; i++) tick(ide, i);
+    WAIT(!ide->pending_launch);
+    WAIT(wsap_dap_get_state(ide->dap) == WSAP_DAP_RUNNING);
     assert(builds() == before + 2 && wsap_dap_stop(ide->dap));
 }
-#endif
 
-#ifndef _WIN32
 static void put_script(const char *name, const char *text)
 {
     char path[2 * PATH_MAX];
@@ -347,24 +385,31 @@ static void attach(wsap_ide *ide, int pid)
 /* Runs a script with stand-ins for Node.js and curl. */
 static void test_javascript(wsap_ide *ide)
 {
-    char path[2 * PATH_MAX], command[4 * PATH_MAX], node[2 * PATH_MAX];
+    char path[2 * PATH_MAX], node[2 * PATH_MAX];
     test_path_join(node, sizeof(node), root, "tools/node");
-    /* The editor recognizes a process by the path of its program, so a link does not suffice. */
-    snprintf(command, sizeof(command), "/bin/cp '%s' '%s'", self, node);
-    assert(!system(command) && !setenv("WSAP_TEST_START", "launch", 1));
+    /* Linux reports the executable path after resolving symlinks. A hard link
+     * preserves the name and shares cached pages with the test executable. */
+#ifdef __linux__
+    if (link(self, node) != 0)
+#endif
+    {
+        int code;
+        assert(wsap_run_cmd((char *[]){"/bin/cp", self, node, NULL}, NULL, NULL, 0, &code) && !code);
+    }
+    assert(!setenv("WSAP_TEST_START", "launch", 1));
     put(".wsap/debug.json", "[{\"label\": \"Script\", \"adapter\": \"JavaScript\", \"program\": \"main.js\"}]");
 
     put_script("tools/curl", "#!/bin/sh\nexec /bin/sleep 60\n");
     start_first(ide);
     assert(wsap_debug_downloading(ide) && wsap_ide_poll_delay_ms(ide, 1) == WSAP_IDE_POLL_MS);
-    tick(ide, 0);
+    tick(ide);
     assert(wsap_debug_downloading(ide) && wsap_dap_poll_fd(ide->dap) < 0);
     assert(wsap_dispatch_action(ide, WSAP_ACT_DEBUGGER_STOP, NULL));
     assert(!ide->pending_launch && !strcmp(ide->toast_text, "Download canceled"));
 
     put_script("tools/curl", "#!/bin/sh\necho other\n");
     start_first(ide);
-    for (unsigned i = 0; ide->pending_launch; i++) tick(ide, i);
+    WAIT(!ide->pending_launch);
     assert(strstr(ide->toast_text, "The download is damaged") && wsap_dap_poll_fd(ide->dap) < 0);
 
     /* With an installed debugger, the program starts at once. */
@@ -379,7 +424,7 @@ static void test_javascript(wsap_ide *ide)
         if (run) assert(wsap_dispatch_action(ide, WSAP_ACT_DEBUGGER_RERUN, NULL));
         else start_first(ide);
         assert(!ide->pending_launch && !wsap_dap_direct_launch(ide->dap));
-        for (unsigned i = 0; wsap_dap_get_state(ide->dap) != WSAP_DAP_RUNNING; i++) tick(ide, i);
+        WAIT(wsap_dap_get_state(ide->dap) == WSAP_DAP_RUNNING);
         assert(wsap_dap_rerun_config(ide->dap)->kind == WSAP_DAP_JS);
     }
     assert(wsap_dap_stop(ide->dap));
@@ -389,15 +434,15 @@ static void test_javascript(wsap_ide *ide)
     struct wsap_process process;
     char *program[] = {node, "program", NULL}, ready = 0;
     assert(wsap_process_start(&process, &(struct wsap_spawn){.argv = program, .output = true}));
-    for (unsigned i = 0; wsap_pipe_read(process.out, &ready, 1) != 1; i++) tick(ide, i);
+    WAIT(wsap_pipe_read(process.out, &ready, 1) == 1);
     attach(ide, process.pid);
-    for (unsigned i = 0; wsap_dap_get_state(ide->dap) != WSAP_DAP_RUNNING; i++) tick(ide, i);
+    WAIT(wsap_dap_get_state(ide->dap) == WSAP_DAP_RUNNING);
     assert(wsap_dap_direct_launch(ide->dap)->kind == WSAP_DAP_JS && wsap_dap_stop(ide->dap));
     assert(!kill(process.pid, 0));
     wsap_process_stop(&process, 0);
     attach(ide, getpid());
     assert(strstr(wsap_dap_direct_launch(ide->dap)->adapter, "lldb-dap"));
-    for (unsigned i = 0; wsap_dap_get_state(ide->dap) != WSAP_DAP_RUNNING; i++) tick(ide, i);
+    WAIT(wsap_dap_get_state(ide->dap) == WSAP_DAP_RUNNING);
     assert(wsap_dap_stop(ide->dap) && !unsetenv("WSAP_TEST_START"));
     remove_file(".wsap/debug.json");
 }
@@ -424,6 +469,9 @@ int main(int argc, char **argv)
     test_env_isolate(base);
     test_path_join(root, sizeof(root), base, "project");
     test_path_join(built, sizeof(built), base, "built.txt");
+    char disconnects[2 * PATH_MAX];
+    test_path_join(disconnects, sizeof(disconnects), base, "disconnects.txt");
+    assert(!setenv("WSAP_TEST_DISCONNECTS", disconnects, 1));
     put("app.c", "int main(void) { return 0; }\n");
     wsap_ide ide;
     assert(wsap_ide_init(&ide, true));
@@ -438,14 +486,17 @@ int main(int argc, char **argv)
     put_program();
 #ifndef _WIN32
     test_suggestion(&ide);
+    check_disconnects("launch\nlaunch\n");
 #endif
     assert(wsap_settings_add_trusted_path(&ide.settings, root));
     test_edit(&ide, ".wsap/debug.json");
     remove_file("out/meson-info/intro-targets.json");
 #ifndef _WIN32
     test_javascript(&ide);
+    check_disconnects("launch\nlaunch\nattach\nattach\n");
 #endif
     test_build(&ide);
+    check_disconnects("launch\nlaunch\nlaunch\n");
     put_program();
     test_edit(&ide, ".zed/debug.json");
 
