@@ -469,11 +469,17 @@ static void move_marks_many(struct editor_document *document,
 
 /* Follows an undo or a redo change by change, so that a mark between two changes
  * stays at its text. */
-static void move_marks_after(struct editor_document *document, bool redo)
+static void apply_history_changes(struct editor_document *document, bool redo)
 {
     struct editor_undo_change change;
-    for (size_t i = 0; document->marks && editor_undo_applied(document->undo, redo, i, &change); ++i)
+    for (size_t i = 0; document->marks || (document->journal && document->journal_ok); ++i) {
+        if (!editor_undo_applied(document->undo, redo, i, &change)) break;
         move_marks(document, change.offset, change.remove, change.insert);
+        if (document->journal && document->journal_ok &&
+            !editor_journal_edit(document->journal, change.offset, change.remove,
+                                 change.bytes, (size_t)change.insert))
+            document->journal_ok = false;
+    }
 }
 
 void editor_document_set_snippets(struct editor_document *document,
@@ -591,22 +597,6 @@ bool editor_document_delete(struct editor_document *document, uint64_t offset,
     return replace_one(document, EDITOR_EDIT_DELETE, offset, length, NULL, 0);
 }
 
-/* Journals the whole text as one edit. An undo and a redo change text that
- * the journal already holds, so one record per operation keeps the replay in
- * step with the document. */
-static void journal_whole_text(struct editor_document *document,
-                               uint64_t old_length)
-{
-    if (!document->journal || !document->journal_ok)
-        return;
-    size_t length = 0;
-    char *text = editor_text_dup(document->text, &length);
-    if (!text ||
-        !editor_journal_edit(document->journal, 0, old_length, text, length))
-        document->journal_ok = false;
-    free(text);
-}
-
 void editor_document_break_undo(struct editor_document *document)
 {
     if (document)
@@ -623,40 +613,30 @@ void editor_document_join_undo(struct editor_document *document, size_t mark)
     if (document) editor_undo_join(document->undo, mark);
 }
 
-bool editor_document_undo(struct editor_document *document,
+static bool apply_history(struct editor_document *document, bool redo,
                           struct editor_edit_range *range)
 {
-    if (!document || editor_document_read_only(document))
-        return false;
-    uint64_t old_length = editor_text_length(document->text);
-    struct editor_edit_range changed;
-    if (!editor_undo_undo(document->undo, document->text, &changed))
-        return false;
-    if (range) *range = changed;
-    move_marks_after(document, false);
+    if (!document || editor_document_read_only(document)) return false;
+    bool ok = redo ? editor_undo_redo(document->undo, document->text, range)
+                   : editor_undo_undo(document->undo, document->text, range);
+    if (!ok) return false;
+    apply_history_changes(document, redo);
     document->utf8_prefix = document->utf8_suffix = 0;
     snippets_clear(document);
     document->revision++;
-    journal_whole_text(document, old_length);
     return true;
+}
+
+bool editor_document_undo(struct editor_document *document,
+                          struct editor_edit_range *range)
+{
+    return apply_history(document, false, range);
 }
 
 bool editor_document_redo(struct editor_document *document,
                           struct editor_edit_range *range)
 {
-    if (!document || editor_document_read_only(document))
-        return false;
-    uint64_t old_length = editor_text_length(document->text);
-    struct editor_edit_range changed;
-    if (!editor_undo_redo(document->undo, document->text, &changed))
-        return false;
-    if (range) *range = changed;
-    move_marks_after(document, true);
-    document->utf8_prefix = document->utf8_suffix = 0;
-    snippets_clear(document);
-    document->revision++;
-    journal_whole_text(document, old_length);
-    return true;
+    return apply_history(document, true, range);
 }
 
 bool editor_document_can_undo(const struct editor_document *document)

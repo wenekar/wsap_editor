@@ -532,6 +532,7 @@ bool editor_undo_applied(const struct editor_undo *undo, bool redo, size_t index
         .offset = c->offset,
         .remove = redo ? c->remove_length : c->insert_length,
         .insert = redo ? c->insert_length : c->remove_length,
+        .bytes = redo ? c->insert : c->remove,
     };
     return true;
 }

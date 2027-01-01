@@ -603,6 +603,36 @@ static void test_journal_after_save(const char *directory)
 
 /* A recovery must replay the text that the user sees, including an undo and
  * a redo. */
+static void test_journal_sparse_undo(const char *directory)
+{
+    char path[PATH_MAX], journal[PATH_MAX], bytes[65536];
+    test_path_join(path, sizeof(path), directory, "sparse.txt");
+    test_path_join(journal, sizeof(journal), directory, "sparse.journal");
+    memset(bytes, 'x', sizeof(bytes));
+    test_write_file(path, bytes, sizeof(bytes));
+    struct editor_document *doc = editor_document_create();
+    assert(doc && editor_document_open(doc, path) && editor_document_journal_attach(doc, journal));
+    const struct editor_replacement edits[] = {
+        {1, 1, "first", 5}, {sizeof(bytes) - 2, 1, "last", 4}
+    };
+    assert(editor_document_replace_many(doc, edits, 2));
+    assert(editor_document_undo(doc, NULL));
+    struct editor_recovery r = {0};
+    assert(editor_journal_replay(journal, &r) == EDITOR_JOURNAL_OK);
+    assert(r.length == sizeof(bytes) && !memcmp(r.text, bytes, r.length));
+    editor_recovery_destroy(&r);
+    assert(editor_document_redo(doc, NULL));
+    assert(editor_journal_replay(journal, &r) == EDITOR_JOURNAL_OK);
+    assert(r.length == sizeof(bytes) + 7 && !memcmp(r.text, "xfirst", 6));
+    assert(!memcmp(r.text + r.length - 5, "lastx", 5));
+    editor_recovery_destroy(&r);
+    struct editor_file_state st;
+    assert(editor_file_state_get(journal, &st) && st.size < sizeof(bytes));
+    editor_document_journal_commit(doc);
+    editor_document_destroy(doc);
+    unlink(path);
+}
+
 static void test_journal_after_undo(const char *directory)
 {
     char path[PATH_MAX];
@@ -1021,6 +1051,7 @@ int main(void)
     test_late_journal(directory);
     test_save_utf8_boundaries(directory);
     test_journal_after_save(directory);
+    test_journal_sparse_undo(directory);
     test_journal_after_undo(directory);
     test_bad_bom_keeps_bytes(directory);
     test_lossy_load_refuses_save(directory);

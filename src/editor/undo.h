@@ -65,6 +65,8 @@ bool editor_undo_redo(struct editor_undo *undo, struct editor_text *text,
  * the last one. Call it before another edit. */
 struct editor_undo_change {
     uint64_t offset, remove, insert;
+    /* The inserted bytes remain valid until the next history change. */
+    const char *bytes;
 };
 bool editor_undo_applied(const struct editor_undo *undo, bool redo, size_t index,
                          struct editor_undo_change *change);
