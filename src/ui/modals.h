@@ -98,6 +98,10 @@ void wsap_modals_confirm_overwrite(struct wsap_ide *ide, const char *title,
                                    const char *message, const char *confirm_label,
                                    wsap_dirty_cb cb, void *ud);
 
+/* Confirms removal of the selected Files entry. Captures the original path
+ * and refuses to apply the operation after a change to the snapshot. */
+void wsap_modals_remove_project_entry(wsap_ide *ide, bool permanent);
+
 /* Opens a confirmation dialog with confirm_label (defaults to "Confirm") and
  * Cancel actions. Pressing Enter invokes on_confirm(ud) after closing the
  * dialog; Escape or clicking the backdrop closes without invoking on_confirm.

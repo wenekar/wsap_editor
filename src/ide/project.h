@@ -147,6 +147,20 @@ bool wsap_project_duplicate(wsap_project *proj,
  * Returns false if something remains. */
 bool wsap_project_remove_tree(const char *path);
 
+struct wsap_removal;
+
+/* Captures a project entry and its children without following symlinks.
+ * Returns NULL on failure. Free the result with wsap_removal_destroy. */
+struct wsap_removal *wsap_removal_prepare(const char *path, bool permanent);
+
+/* Rechecks the original entry and all descendants before moving to Trash or
+ * deleting. Refuses a changed tree or a target absent from the project.
+ * The caller retains the snapshot even after a failed operation. */
+bool wsap_removal_apply(wsap_project *proj, const struct wsap_removal *removal);
+
+/* Releases the pending removal without touching the file system. Accepts NULL. */
+void wsap_removal_destroy(struct wsap_removal *removal);
+
 /* Permanently removes a file, a symbolic link, or a directory tree, then
  * refreshes proj. Returns false on a removal or refresh failure. */
 bool wsap_project_delete_permanent(wsap_project *proj, const char *path);

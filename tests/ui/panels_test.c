@@ -1316,6 +1316,83 @@ static wui_tk_font_session *show_panel_surface(wsap_ide *ide, wui_tk_surface *su
     return fonts;
 }
 
+static void press_delete_shortcut(wui_tk_surface *surface)
+{
+#ifdef __APPLE__
+    press_key(surface, WUI_TK_UI_KEY_DELETE, WUI_TK_UI_MOD_SUPER);
+#else
+    press_key(surface, WUI_TK_UI_KEY_DELETE, WUI_TK_UI_MOD_CTRL);
+#endif
+}
+
+static void test_project_removal(const char *root)
+{
+    char dir[PATH_MAX], folder[PATH_MAX], file[PATH_MAX], note[PATH_MAX], added[PATH_MAX];
+    test_path_join(dir, sizeof(dir), root, "removal");
+    test_path_join(folder, sizeof(folder), dir, "drafts");
+    test_mkdir_p(folder);
+    test_path_join(file, sizeof(file), dir, "original.txt");
+    test_path_join(note, sizeof(note), folder, "note.txt");
+    test_path_join(added, sizeof(added), folder, "new.txt");
+    test_write_string(file, "keep this\n");
+    test_write_string(note, "draft");
+    wsap_ide ide;
+    assert(wsap_ide_init(&ide, false));
+    ide.settings.lsp_enabled = false;
+    wui_tk_surface surface;
+    wui_tk_font_session *fonts = show_panel_surface(&ide, &surface, (wui_tk_vec2i){1220, 760});
+    wsap_ide_open_folder(&ide, dir);
+    wsap_ide_focus_dock_panel(&ide, WSAP_PANEL_FILES);
+    wsap_tab *tab = wsap_ide_open_file(&ide, file, 1, 1);
+    assert(tab && tab->editor);
+    wui_tk_widget_focus(&tab->editor->widget);
+    wui_tk_surface_prepare(&surface);
+    wui_tk_widget *tree = wsap_panels_project_tree(&ide);
+    ptrdiff_t row = wsap_project_find_entry(ide.project, folder);
+    assert(row >= 0 && tree);
+    assert(click_widget(&surface, wui_tk_widget_child_at(tree, (size_t)row)));
+    wui_tk_surface_prepare(&surface);
+    assert(wui_tk_widget_has_focus(wsap_panels_project_tree(&ide)));
+    assert(ide.project_selected == (size_t)row);
+    press_delete_shortcut(&surface);
+    assert(ide.modal_kind == WSAP_MODAL_PROMPT && !editor_document_modified(tab->editor->doc));
+    assert(find_widget_containing(ide.modal_list, "drafts"));
+    assert(access(note, F_OK) == 0);
+    press_key(&surface, WUI_TK_UI_KEY_ESCAPE, 0);
+    assert(ide.modal_kind == WSAP_MODAL_NONE && access(note, F_OK) == 0);
+
+    /* A newly arrived child must survive a confirmation of the earlier tree. */
+#ifdef __APPLE__
+    press_key(&surface, WUI_TK_UI_KEY_BACKSPACE, WUI_TK_UI_MOD_SUPER | WUI_TK_UI_MOD_ALT);
+#else
+    press_key(&surface, WUI_TK_UI_KEY_DELETE, WUI_TK_UI_MOD_SHIFT);
+#endif
+    assert(ide.modal_kind == WSAP_MODAL_PROMPT);
+    test_write_string(added, "late");
+    assert(wsap_modals_confirm(&ide, false));
+    assert(access(note, F_OK) == 0 && access(added, F_OK) == 0);
+    wsap_ide_focus_dock_panel(&ide, WSAP_PANEL_FILES);
+    wsap_panels_select_project_row(&ide, (size_t)wsap_project_find_entry(ide.project, folder));
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_PROJECT_PANEL_DELETE, NULL));
+    test_write_string(note, "changed after prompt");
+    assert(wsap_modals_confirm(&ide, false));
+    assert(access(note, F_OK) == 0 && access(added, F_OK) == 0);
+
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_PROJECT_PANEL_DELETE, NULL));
+    wsap_panels_select_project_row(&ide, (size_t)wsap_project_find_entry(ide.project, file));
+    assert(wsap_modals_confirm(&ide, false));
+    assert(access(folder, F_OK) != 0 && access(file, F_OK) == 0);
+    wsap_ide_focus_dock_panel(&ide, WSAP_PANEL_FILES);
+    wsap_panels_select_project_row(&ide, (size_t)wsap_project_find_entry(ide.project, file));
+    press_key(&surface, WUI_TK_UI_KEY_DELETE, 0);
+    assert(ide.modal_kind == WSAP_MODAL_PROMPT && access(file, F_OK) == 0);
+    wsap_modals_close(&ide);
+    assert(access(file, F_OK) == 0 && !editor_document_modified(tab->editor->doc));
+    assert(wui_tk_surface_finish(&surface));
+    wsap_ide_destroy(&ide);
+    wui_tk_font_done_session(fonts);
+}
+
 static wui_tk_widget *selected_project_row(wsap_ide *ide, wui_tk_widget *tree)
 {
     wui_tk_widget *selected = NULL;
@@ -2052,6 +2129,15 @@ static void test_git_discard_commands(const char *root)
     wsap_ide_focus_dock_panel(&ide, WSAP_PANEL_GIT);
     press_key(&surface, WUI_TK_UI_KEY_DOWN, 0);
     assert_git_selection(&ide, "example.txt", false);
+
+    press_delete_shortcut(&surface);
+    assert(ide.modal_kind == WSAP_MODAL_PROMPT);
+    assert_git_file(file, "base\nmodified\n");
+    press_key(&surface, WUI_TK_UI_KEY_ESCAPE, 0);
+    assert_git_file(file, "base\nmodified\n");
+    press_key(&surface, WUI_TK_UI_KEY_DELETE, 0);
+    assert(ide.modal_kind == WSAP_MODAL_PROMPT);
+    wsap_modals_close(&ide);
 
     press_ctrl(&surface, 'g');
     press_key(&surface, WUI_TK_UI_KEY_BACKSPACE, WUI_TK_UI_MOD_SHIFT);
@@ -3166,6 +3252,7 @@ int main(void)
     test_panel_null_and_bounds_guards();
     test_diagnostic_copy(root);
     test_search_list_direct_scroll();
+    test_project_removal(root);
     test_large_project_tree(root);
     test_dock_tabs_svg_icons_tooltips_and_dnd();
     test_floating_tools();

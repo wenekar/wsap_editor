@@ -110,12 +110,14 @@ typedef struct wsap_modal_extra {
     struct wsap_review *review;
     bool confirm_is_dirty;
     char confirm_title[128];
-    char confirm_msg[512];
+    char confirm_msg[PATH_MAX + 128];
     char confirm_label[64];
     wsap_dirty_cb dirty_cb;
     void *dirty_ud;
     void (*action_cb)(void *ud);
     void *action_ud;
+    struct wsap_removal *removal;
+    bool return_git_row;
     char *project_path;
     uint64_t project_device;
     uint64_t project_inode;
@@ -276,6 +278,9 @@ static void modal_extra_reset_state(wsap_modal_extra *ex)
     ex->dirty_ud = NULL;
     ex->action_cb = NULL;
     ex->action_ud = NULL;
+    wsap_removal_destroy(ex->removal);
+    ex->removal = NULL;
+    ex->return_git_row = false;
     free(ex->project_path);
     ex->project_path = NULL;
     ex->project_bound = false;
@@ -692,11 +697,22 @@ static void confirm_resolve(wsap_ide *ide, enum wsap_dirty_choice choice)
     wsap_review_detach(review);
     ex->review = NULL;
 
-    /* Clear state before closing and invoking callbacks so re-entrant dialogs work cleanly. */
-    modal_extra_reset_state(ex);
+    /* Closing releases pending resources and cancels unresolved dirty
+     * prompts. Transfer the result first so callbacks can open another modal. */
+    struct wsap_removal *removal = ex->removal;
+    ex->removal = NULL;
+    ex->dirty_cb = NULL;
     wsap_modals_close(ide);
 
-    if (review) {
+    if (removal) {
+        if (choice == WSAP_DIRTY_SAVE) {
+            if (!wsap_removal_apply(ide->project, removal))
+                wsap_ide_show_toast(ide, "Removal failed or the files changed. Review the selection.", NULL);
+            ide->watch_check_due_ms = 0;
+            wsap_panels_rebuild_for(ide, WSAP_PANEL_FILES);
+        }
+        wsap_removal_destroy(removal);
+    } else if (review) {
         wsap_review_finish(review, choice == WSAP_DIRTY_SAVE);
     } else if (dcb) {
         dcb(choice, dud);
@@ -1082,6 +1098,7 @@ static bool open_confirm_dialog(wsap_ide *ide, bool is_dirty,
     picker_clear(ide);
     modal_prepare_open(ide, ex);
     ex->confirm_active = true;
+    ex->return_git_row = wui_tk_widget_has_focus(ide->dock_git_change);
     ex->review = review;
     ex->confirm_is_dirty = is_dirty;
     snprintf(ex->confirm_title, sizeof(ex->confirm_title), "%s",
@@ -4083,6 +4100,29 @@ void wsap_modals_open_prompt(wsap_ide *ide, wsap_prompt_kind prompt_kind,
     activate_prompt(ide, prompt_placeholder_for(prompt_kind), initial_text);
 }
 
+void wsap_modals_remove_project_entry(wsap_ide *ide, bool permanent)
+{
+    const wsap_project_entry *entry = wsap_project_entry_get(ide->project, ide->project_selected);
+    if (!entry || !entry->path) return;
+    struct wsap_removal *removal = wsap_removal_prepare(entry->path, permanent);
+    if (!removal) {
+        wsap_ide_show_toast(ide, "Could not inspect the selected files", NULL);
+        return;
+    }
+    const char *kind = entry->is_dir ? "folder and its contents" : "file";
+    char message[PATH_MAX + 128];
+    snprintf(message, sizeof(message), permanent
+             ? "Permanently delete this %s? This cannot be undone.\n%s"
+             : "Move this %s to Trash?\n%s", kind, entry->path);
+    if (!open_confirm_dialog(ide, false, permanent ? "Delete Permanently" : "Move to Trash",
+                             message, permanent ? "Delete" : "Move to Trash",
+                             NULL, NULL, NULL, NULL, NULL)) {
+        wsap_removal_destroy(removal);
+        return;
+    }
+    modal_extra_get(ide)->removal = removal;
+}
+
 void wsap_modals_confirm_dirty(wsap_ide *ide, const char *title,
                                const char *message, wsap_dirty_cb cb, void *ud)
 {
@@ -4819,8 +4859,10 @@ void wsap_modals_close(wsap_ide *ide)
     if (ide->prompt_kind == WSAP_PROMPT_SAVE_RECORDING)
         ide->quit_after_recording_save = false;
     bool save_as_prompt = ide->prompt_kind == WSAP_PROMPT_SAVE_AS;
-    int origin = modal_is_picker(ide->modal_kind) ? ide->focused_dock : -1;
     wsap_modal_extra *ex = modal_extra_get(ide);
+    int origin = (modal_is_picker(ide->modal_kind) || (ex && ex->confirm_active))
+        ? ide->focused_dock : -1;
+    bool git_row = ex && ex->return_git_row;
     wsap_dirty_cb cancel_cb = NULL;
     void *cancel_ud = NULL;
     if (ex) {
@@ -4849,10 +4891,13 @@ void wsap_modals_close(wsap_ide *ide)
         wsap_ui_clear_children(ide->modal_list);
         if (ide->modal_overlay) wui_tk_widget_set_hidden(ide->modal_overlay, true);
     }
-    if (wsap_dock_is_open(ide, origin))
+    if (wsap_dock_is_open(ide, origin)) {
         wsap_ide_refocus_dock(ide, origin);
-    else
+        if (git_row && ide->dock_git_change && ide->dock_active_panel[origin] == WSAP_PANEL_GIT)
+            wui_tk_widget_focus(ide->dock_git_change);
+    } else {
         wsap_ide_focus_active_content(ide);
+    }
     if (cancel_cb) {
         cancel_cb(WSAP_DIRTY_CANCEL, cancel_ud);
     }

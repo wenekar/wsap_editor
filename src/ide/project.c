@@ -410,14 +410,18 @@ static bool copy_unchanged(const copied_file *file)
     return ok;
 }
 
+static bool tree_unchanged(const copy_list *tree)
+{
+    for (size_t i = tree->count; i-- > 0;)
+        if (!copy_unchanged(&tree->items[i])) return false;
+    return tree->count > 0;
+}
+
 static bool remove_copy(const copy_list *copied, bool incomplete)
 {
     /* Check the entire tree before removing any entry. The list contains
      * children before their parents and excludes files added after copying. */
-    if (!incomplete) {
-        for (size_t i = copied->count; i-- > 0;)
-            if (!copy_unchanged(&copied->items[i])) return false;
-    }
+    if (!incomplete && !tree_unchanged(copied)) return false;
     for (size_t i = 0; i < copied->count; ++i) {
         const copied_file *item = &copied->items[i];
         if (S_ISDIR(item->id.type)) {
@@ -508,7 +512,9 @@ static bool copy_file_raw(const char *src, const char *dst, mode_t mode)
 
 #define WSAP_PROJECT_MAX_COPY_DEPTH 64
 
-static bool copy_recursive_depth(const char *src, const char *dst, int depth, copy_list *copied)
+/* A NULL destination records the source tree for a confirmation. Copy and
+ * removal use the same postorder snapshot and never traverse a symlink. */
+static bool collect_tree(const char *src, const char *dst, int depth, copy_list *copied)
 {
     if (depth > WSAP_PROJECT_MAX_COPY_DEPTH) {
         return false;
@@ -517,6 +523,7 @@ static bool copy_recursive_depth(const char *src, const char *dst, int depth, co
     if (lstat(src, &st) != 0) {
         return false;
     }
+    if (!dst && !S_ISDIR(st.st_mode)) return remember_copy(copied, src, 0);
     if (S_ISREG(st.st_mode)) {
         return copy_file_raw(src, dst, st.st_mode) && remember_copy(copied, dst, 0);
     }
@@ -532,12 +539,12 @@ static bool copy_recursive_depth(const char *src, const char *dst, int depth, co
     if (!S_ISDIR(st.st_mode)) {
         return false;
     }
-    if (mkdir(dst, st.st_mode & 0777u) != 0) {
+    if (dst && mkdir(dst, st.st_mode & 0777u) != 0) {
         return false;
     }
     DIR *dir = opendir(src);
     if (!dir) {
-        rmdir(dst);
+        if (dst) rmdir(dst);
         return false;
     }
     bool ok = true;
@@ -553,22 +560,22 @@ static bool copy_recursive_depth(const char *src, const char *dst, int depth, co
             continue;
         }
         char *sc = path_join(src, ent->d_name);
-        char *dc = path_join(dst, ent->d_name);
+        char *dc = dst ? path_join(dst, ent->d_name) : NULL;
         ++children;
-        if (!sc || !dc || !copy_recursive_depth(sc, dc, depth + 1, copied)) {
+        if (!sc || (dst && !dc) || !collect_tree(sc, dc, depth + 1, copied)) {
             ok = false;
         }
         free(sc);
         free(dc);
     }
     closedir(dir);
-    return remember_copy(copied, dst, children) && ok;
+    return remember_copy(copied, dst ? dst : src, children) && ok;
 }
 
 static bool copy_recursive(const char *src, const char *dst, copy_list *copied)
 {
     copy_list list = {0};
-    bool ok = copy_recursive_depth(src, dst, 0, &list);
+    bool ok = collect_tree(src, dst, 0, &list);
     if (!ok) remove_copy(&list, true);
     if (ok && copied) *copied = list;
     else clear_copies(&list);
@@ -1261,6 +1268,46 @@ char *wsap_project_absolute_entry_path(const char *path)
     }
     free(clean);
     return entry;
+}
+
+struct wsap_removal {
+    copy_list tree;
+    bool permanent;
+};
+
+void wsap_removal_destroy(struct wsap_removal *removal)
+{
+    if (!removal) return;
+    clear_copies(&removal->tree);
+    free(removal);
+}
+
+struct wsap_removal *wsap_removal_prepare(const char *path, bool permanent)
+{
+    char *entry = wsap_project_absolute_entry_path(path);
+    if (!entry) return NULL;
+    struct wsap_removal *removal = calloc(1, sizeof(*removal));
+    if (removal) {
+        removal->permanent = permanent;
+        if (!collect_tree(entry, NULL, 0, &removal->tree)) {
+            wsap_removal_destroy(removal);
+            removal = NULL;
+        }
+    }
+    free(entry);
+    return removal;
+}
+
+bool wsap_removal_apply(wsap_project *proj, const struct wsap_removal *removal)
+{
+    if (!proj || !removal || !removal->tree.count) return false;
+    const copy_list *tree = &removal->tree;
+    const char *path = tree->items[tree->count - 1].path;
+    if (wsap_project_find_entry(proj, path) < 0) return false;
+    if (!removal->permanent) return tree_unchanged(tree) && wsap_project_trash(proj, path);
+    if (!remove_copy(tree, false)) return false;
+    forget_paths(proj, path, false);
+    return wsap_project_refresh(proj);
 }
 
 bool wsap_project_delete_permanent(wsap_project *proj, const char *path)

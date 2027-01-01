@@ -507,7 +507,7 @@ typedef struct git_discard_target {
     struct editor_file_state file;
     uint64_t patch_hash;
     size_t hunk_idx;
-    bool untracked, is_hunk;
+    bool untracked, is_hunk, advance;
 } git_discard_target;
 
 typedef struct diagnostic_menu {
@@ -1623,7 +1623,7 @@ static bool project_row_event_cb(wui_tk_widget *widget, const wui_tk_ui_event *e
         const wui_tk_pointer_event *p = &ev->data.pointer;
         if (p->kind == WUI_TK_POINTER_PRESS && p->button == WUI_TK_POINTER_BUTTON_SECONDARY) {
             wsap_panels_select_project_row(ide, idx);
-            ide->focus_part = WSAP_FOCUS_PROJECT_PANEL;
+            wsap_ide_refocus_dock(ide, wsap_ide_dock_of_panel(ide, WSAP_PANEL_FILES));
             wsap_panels_open_project_context_menu(ide, p->pos);
             return true;
         }
@@ -1650,6 +1650,7 @@ static bool project_row_event_cb(wui_tk_widget *widget, const wui_tk_ui_event *e
         if (e->is_dir) {
             wsap_project_toggle_expanded(ide->project, idx);
             wsap_panels_rebuild_for(ide, WSAP_PANEL_FILES);
+            wsap_ide_refocus_dock(ide, wsap_ide_dock_of_panel(ide, WSAP_PANEL_FILES));
         } else if (e->path) {
             wsap_ide_open_file(ide, e->path, 0u, 0u);
         }
@@ -2404,6 +2405,7 @@ static void build_left_project(wsap_ide *ide, wui_tk_widget *parent)
     if (!rows) return;
     wui_tk_widget *list = &rows->widget;
     wui_tk_widget_set_class(list, "ide-scroll-list ide-wide-list ide-file-tree");
+    wui_tk_widget_set_focusable(list, true);
     ide->dock_left_list = list;
 
     wsap_git_status_entry *git_entries = NULL;
@@ -4061,7 +4063,7 @@ static bool git_in_section(uint32_t flags, int section)
            !(flags & (WSAP_GIT_STATUS_STAGED | WSAP_GIT_STATUS_UNTRACKED));
 }
 
-static bool git_path_in_section(wsap_ide *ide, const char *rel, int section)
+static bool git_path_status(wsap_ide *ide, const char *rel, uint32_t *flags)
 {
     wsap_git_status_entry *entries = NULL;
     size_t count = 0;
@@ -4069,12 +4071,19 @@ static bool git_path_in_section(wsap_ide *ide, const char *rel, int section)
     bool found = false;
     for (size_t i = 0; i < count; ++i) {
         if (entries[i].path && !strcmp(entries[i].path, rel)) {
-            found = git_in_section(entries[i].status_flags, section);
+            *flags = entries[i].status_flags;
+            found = true;
             break;
         }
     }
     wsap_git_status_free(entries, count);
     return found;
+}
+
+static bool git_path_in_section(wsap_ide *ide, const char *rel, int section)
+{
+    uint32_t flags;
+    return git_path_status(ide, rel, &flags) && git_in_section(flags, section);
 }
 
 static bool git_patch_version(wsap_ide *ide, const char *rel, bool staged, uint64_t *version)
@@ -4135,10 +4144,10 @@ static void git_discard_confirmed_cb(void *ud)
     }
     /* The watcher reloads every clean copy and flags conflicts in dirty copies. */
     if (ok) ide->watch_check_due_ms = 0;
-    wsap_panels_git_refresh(ide, WSAP_ACT_NONE);
+    wsap_panels_git_refresh(ide, ok && target.advance ? WSAP_ACT_GIT_RESTORE_AND_NEXT : WSAP_ACT_NONE);
 }
 
-static void queue_git_discard_confirm(git_change_ctx *ctx, bool is_hunk)
+static void queue_git_discard_confirm(const git_change_ctx *ctx, bool is_hunk, bool advance)
 {
     if (!ctx || !ctx->ide || !ctx->ide->git || !ctx->rel_path || !ctx->rel_path[0]) return;
     wsap_ide *ide = ctx->ide;
@@ -4147,7 +4156,7 @@ static void queue_git_discard_confirm(git_change_ctx *ctx, bool is_hunk)
     if (!ps) return;
     git_discard_target *target = &ps->discard;
     *target = (git_discard_target){
-        .untracked = ctx->untracked, .is_hunk = is_hunk, .hunk_idx = ctx->hunk_idx,
+        .untracked = ctx->untracked, .is_hunk = is_hunk, .hunk_idx = ctx->hunk_idx, .advance = advance,
     };
     join_abs_path(target->path, sizeof(target->path), wsap_git_workdir(ide->git), rel);
     copy_str(target->rel, sizeof(target->rel), rel);
@@ -4178,6 +4187,20 @@ static void queue_git_discard_confirm(git_change_ctx *ctx, bool is_hunk)
                                git_discard_confirmed_cb, ide);
 }
 
+void wsap_panels_git_restore(wsap_ide *ide, const char *path, bool advance)
+{
+    if (!ide || !ide->git || !path) return;
+    uint32_t flags;
+    if (!git_path_status(ide, path, &flags) ||
+        !(flags & (WSAP_GIT_STATUS_UNTRACKED | WSAP_GIT_STATUS_UNSTAGED))) {
+        wsap_ide_show_toast(ide, "No unstaged changes to restore", NULL);
+        return;
+    }
+    queue_git_discard_confirm(&(git_change_ctx){
+        .ide = ide, .rel_path = path, .untracked = git_in_section(flags, 2),
+    }, false, advance);
+}
+
 void wsap_panels_git_change(wsap_ide *ide, const char *path, bool staged, bool untracked,
                             uint32_t hunk, uint64_t patch_hash, bool discard)
 {
@@ -4188,7 +4211,7 @@ void wsap_panels_git_change(wsap_ide *ide, const char *path, bool staged, bool u
             .ide = ide, .rel_path = path, .staged = staged, .untracked = untracked,
             .hunk_idx = whole ? 0u : hunk, .patch_hash = patch_hash,
         };
-        queue_git_discard_confirm(&ctx, !whole);
+        queue_git_discard_confirm(&ctx, !whole, false);
         return;
     }
     wsap_git_err err;
@@ -8051,6 +8074,8 @@ void wsap_panels_rebuild_slot(wsap_ide *ide, int dock)
                            wui_tk_widget_has_focus(body->last_child);
     bool refocus_terminal = active_panel == WSAP_PANEL_TERMINAL && ide->dock_term_view &&
                             wui_tk_widget_has_focus(&ide->dock_term_view->widget);
+    bool refocus_tree = active_panel == WSAP_PANEL_FILES &&
+                        wui_tk_widget_has_focus(wsap_panels_project_tree(ide));
     bool refocus_git_row = active_panel == WSAP_PANEL_GIT &&
         (wui_tk_widget_has_focus(ide->dock_git_commit) || wui_tk_widget_has_focus(ide->dock_git_change));
     wui_tk_vec2i header_scroll = wui_tk_widget_scroll_offset(body->first_child);
@@ -8230,6 +8255,7 @@ void wsap_panels_rebuild_slot(wsap_ide *ide, int dock)
     if (refocus_input && is_descendant(body, refocus_input)) wui_tk_widget_focus(refocus_input);
     else if (refocus_input && !active_changed && dock_open) wsap_ide_refocus_dock(ide, dock);
     else if (refocus_terminal && ide->dock_term_view) wui_tk_widget_focus(&ide->dock_term_view->widget);
+    else if (refocus_tree) wsap_ide_refocus_dock(ide, dock);
     else if (refocus_git_row) {
         wui_tk_widget *row = ide->git_tab ? ide->dock_git_commit : ide->dock_git_change;
         if (row) wui_tk_widget_focus(row);

@@ -4031,12 +4031,7 @@ bool wsap_dispatch_action(wsap_ide *ide, wsap_action_id id, const char *arg_json
         if (run_diff_action(ide, id)) return true;
         char rel[PATH_MAX];
         if (git_target_rel_path(ide, rel, sizeof(rel), NULL)) {
-            wsap_git_err err = wsap_git_restore_file(ide->git, rel);
-            if (err == WSAP_GIT_OK) {
-                wsap_panels_git_refresh(ide, id);
-            } else {
-                git_toast_err(ide, "Restore failed", err);
-            }
+            wsap_panels_git_restore(ide, rel, id == WSAP_ACT_GIT_RESTORE_AND_NEXT);
         } else {
             wsap_ide_show_toast(ide, "No Git file to restore", NULL);
         }
@@ -4617,22 +4612,10 @@ bool wsap_dispatch_action(wsap_ide *ide, wsap_action_id id, const char *arg_json
         }
         return true;
     }
-    case WSAP_ACT_PROJECT_PANEL_DELETE: {
-        const wsap_project_entry *ent = wsap_project_entry_get(ide->project, ide->project_selected);
-        if (ent && ent->path && !ide->headless) {
-            wsap_project_delete_permanent(ide->project, ent->path);
-            wsap_panels_rebuild_for(ide, WSAP_PANEL_FILES);
-        }
+    case WSAP_ACT_PROJECT_PANEL_DELETE:
+    case WSAP_ACT_PROJECT_PANEL_TRASH:
+        if (!ide->headless) wsap_modals_remove_project_entry(ide, id == WSAP_ACT_PROJECT_PANEL_DELETE);
         return true;
-    }
-    case WSAP_ACT_PROJECT_PANEL_TRASH: {
-        const wsap_project_entry *ent = wsap_project_entry_get(ide->project, ide->project_selected);
-        if (ent && ent->path && !ide->headless) {
-            wsap_project_trash(ide->project, ent->path);
-            wsap_panels_rebuild_for(ide, WSAP_PANEL_FILES);
-        }
-        return true;
-    }
     case WSAP_ACT_PROJECT_PANEL_COMPARE_MARKED_FILES: {
         const char *a = NULL, *b = NULL;
         if (ide->project && wsap_project_get_compare_pair(ide->project, &a, &b)) {

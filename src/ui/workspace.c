@@ -3695,6 +3695,11 @@ void wsap_ide_refocus_dock(wsap_ide *ide, int dock)
     wui_tk_widget *body = wsap_dock_body_for(ide, dock);
     wui_tk_widget *target = body ? body->last_child : NULL;
     switch (ide->dock_active_panel[dock]) {
+    case WSAP_PANEL_FILES: {
+        wui_tk_widget *tree = wsap_panels_project_tree(ide);
+        if (tree) target = tree;
+        break;
+    }
     case WSAP_PANEL_TERMINAL:
         if (ide->dock_term_view) target = &ide->dock_term_view->widget;
         break;
@@ -10870,6 +10875,11 @@ static bool root_key_capture_cb(wui_tk_widget *widget, const wui_tk_ui_event *ev
         if (tv && is_f && (is_shift || tv->search_open)) {
             return false;
         }
+    }
+    if (k->key == WUI_TK_UI_KEY_DELETE || k->key == WUI_TK_UI_KEY_BACKSPACE) {
+        wui_tk_widget *focus = wui_tk_surface_focused(wui_tk_widget_surface(widget));
+        if (focus && (focus == wsap_panels_project_tree(ide) || focus == ide->dock_git_change))
+            return wsap_ide_handle_key(ide, k);
     }
     bool is_fn = (k->key >= WUI_TK_UI_KEY_F1 && k->key <= WUI_TK_UI_KEY_F12);
     /* Route modified shortcuts, function keys, or pending chord continuations through the keymap engine. */

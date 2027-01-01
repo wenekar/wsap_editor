@@ -120,6 +120,10 @@ bool wsap_panels_git_commit(wsap_ide *ide, bool amend, const char *message);
 void wsap_panels_git_change(wsap_ide *ide, const char *path, bool staged, bool untracked,
                             uint32_t hunk, uint64_t patch_hash, bool discard);
 
+/* Confirms restoration of a tracked file or moving an untracked file to
+ * Trash. Advances the selection only after a successful operation. */
+void wsap_panels_git_restore(wsap_ide *ide, const char *path, bool advance);
+
 /* Starts a remote Git operation. The panel and command dispatcher share one
  * job. A mounted UI collects the result on a later frame. Without a surface
  * this call waits for completion. */

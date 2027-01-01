@@ -2,6 +2,11 @@
 
 ## Files, search, and editing
 
+In Files, select a folder to expand or collapse it and keep keyboard focus in the tree.
+Delete or Backspace asks to move the selected item to Trash. **Delete** in the context menu
+asks to remove it permanently, including the contents of a folder. Press `Escape` to cancel.
+If the contents change while the dialog is open, select the item again to review it.
+
 Click the search field in the title bar to open the picker and switch between Files, Recent, Find in Files, Symbols, Commands, and Commits (Commits appears when a Git repository is open). The arrows beside the search field and the mouse Back and Forward buttons step through your navigation history, and the three layout buttons on the right toggle the primary sidebar, bottom panel, and secondary sidebar.
 
 | Shortcut (macOS / Linux and Windows) | Action |
