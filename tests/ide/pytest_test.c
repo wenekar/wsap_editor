@@ -175,6 +175,24 @@ static void discovery_tests(const char *root, const char *python)
     pump(failed);
     assert(failed->discovery && failed->count == 1 && !failed->failed && access(marker, F_OK) != 0);
     wsap_pytest_free(failed);
+
+    test_write_string(path,
+        "from pathlib import Path\n"
+        "import pytest\n"
+        "class Token:\n"
+        "    def __repr__(self):\n"
+        "        Path('executed').touch()\n"
+        "        return 'changed the test input'\n"
+        "@pytest.mark.parametrize('data', [[Token(), {'n': 17}]], ids=['custom'])\n"
+        "def test_data(data): assert not Path('executed').exists()\n");
+    run = wsap_pytest_discover(root, path, python, NULL, 0);
+    pump(run);
+    assert(run->count == 1 && access(marker, F_OK) != 0);
+    assert(!strcmp(run->items[0].params, "data=[<Token>, {'n': 17}]"));
+    assert(wsap_pytest_run_case(run, 0, python, NULL));
+    pump(run);
+    assert(run->passed == 1 && access(marker, F_OK) != 0);
+    wsap_pytest_free(run);
 }
 
 static void real_tests(const char *root, const char *python)

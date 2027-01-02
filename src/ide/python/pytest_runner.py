@@ -6,6 +6,7 @@ import os
 import reprlib
 import sys
 import tokenize
+from itertools import islice
 
 _debug = sys.argv[2] == "debug"
 if not _debug:
@@ -61,6 +62,30 @@ def _line(report):
     return location[1] + 1 if location and location[1] is not None else 1
 
 
+class _Preview(reprlib.Repr):
+    """Bound built-in values without invoking a parameter's custom representation."""
+
+    def repr1(self, value, level):
+        kind = type(value)
+        if kind is dict:
+            if not level and value:
+                return "{...}"
+            # reprlib sorts keys, which can call user-defined comparisons.
+            pieces = [self.repr1(k, level - 1) + ": " + self.repr1(v, level - 1)
+                      for k, v in islice(value.items(), self.maxdict)]
+            if len(value) > self.maxdict:
+                pieces.append("...")
+            return "{" + ", ".join(pieces) + "}"
+        if value is None or kind in (bool, int, float, complex, str, bytes, tuple, list):
+            return super().repr1(value, level)
+        return f"<{kind.__name__}>"
+
+
+_preview = _Preview()
+_preview.maxlevel = 3
+_preview.maxstring = 128
+
+
 def _parameters(item):
     """Show the inputs even when a test supplies descriptive IDs."""
     params = getattr(getattr(item, "callspec", None), "params", None)
@@ -72,7 +97,7 @@ def _parameters(item):
             parts.append("...")
             break
         try:
-            text = reprlib.repr(value)
+            text = _preview.repr(value)
         except Exception:
             text = "<unavailable>"
         parts.append(f"{name}={text}"[:160].replace("\n", "\\n").replace("\r", "\\r"))
