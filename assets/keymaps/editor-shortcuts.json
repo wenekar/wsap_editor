@@ -6,6 +6,12 @@
     }
   },
   {
+    "context": "TestFilter && !menu",
+    "bindings": {
+      "secondary-enter": "python::RunSelectedTest"
+    }
+  },
+  {
     "context": "Pane && !Dock",
     "bindings": {
       "ctrl-alt-pageup": "pane::MoveTabToPreviousSplit",

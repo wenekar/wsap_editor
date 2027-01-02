@@ -24,6 +24,7 @@
 #include "editor/annotations.h"
 #include "editor/syntax.h"
 #include "ide/python/pytest.h"
+#include "ide/python/python.h"
 #include "ui/dispatch.h"
 #include "ui/dnd.h"
 #include "ui/docking/docking.h"
@@ -1717,6 +1718,75 @@ static void press_panel_button(wui_tk_surface *surface, wui_tk_widget *body, con
     press_key(surface, WUI_TK_UI_KEY_ENTER, 0);
 }
 
+static void finish_pytest_worker(wsap_ide *ide, wui_tk_surface *surface)
+{
+    assert(ide->tests && ide->tests->io);
+    for (int i = 0; ide->tests->io; ++i) {
+        assert(i < 8000);
+        wsap_ide_poll_io(ide);
+        nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
+    }
+    assert(!ide->tests->message[0]);
+    wui_tk_surface_prepare(surface);
+}
+
+static void test_pytest_finder(const char *root)
+{
+    const char *python = getenv("WSAP_TEST_PYTHON");
+    char *venv = python && *python ? wsap_python_normalize_venv(python) : NULL;
+    if (!venv) return;
+    wsap_ide ide;
+    assert(wsap_ide_init(&ide, true));
+    ide.settings.lsp_enabled = false;
+    ide.settings.trust_all_worktrees = false;
+    wui_tk_surface surface;
+    wui_tk_font_session *fonts = show_panel_surface(&ide, &surface, wui_tk_vec2i_make(810, 630));
+    char dir[PATH_MAX], path[PATH_MAX];
+    test_path_join(dir, sizeof(dir), root, "test-finder");
+    test_mkdir_p(dir);
+    test_path_join(path, sizeof(path), dir, "test_delivery.py");
+    test_write_string(path,
+        "import pytest\n"
+        "@pytest.fixture(params=[3, 7], ids=['express', 'standard'])\n"
+        "def days(request): return request.param\n"
+        "@pytest.mark.parametrize('count', [1, 100])\n"
+        "def test_delivery(days, count): assert (days, count) == (7, 1)\n");
+    wsap_ide_open_folder(&ide, dir);
+    wsap_ide_set_python_venv(&ide, venv);
+    free(venv);
+    assert(!wsap_ide_active_tab(&ide));
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_PYTHON_SHOW_TESTS, NULL));
+    assert(!ide.tests && ide.modal_kind == WSAP_MODAL_NONE);
+    assert(wsap_dispatch_action(&ide, WSAP_ACT_PYTHON_DISCOVER_TESTS, NULL));
+    assert(!ide.tests && ide.modal_kind == WSAP_MODAL_PROMPT && wsap_modals_confirm(&ide, false));
+    finish_pytest_worker(&ide, &surface);
+    struct wsap_pytest *run = ide.tests;
+    assert(!run->path && run->count == 4 && !run->passed && !run->failed);
+    wui_tk_input *filter = ide.dock_test_input;
+    assert(filter && wui_tk_widget_has_focus(wui_tk_input_widget(filter)));
+    const char *query = "days=7 count=1";
+    wui_tk_ui_event input = wui_tk_ui_event_text(query, strlen(query), 0);
+    assert(wui_tk_surface_dispatch(&surface, &input));
+    assert(ide.test_selected < run->count && strstr(run->items[ide.test_selected].id, "[standard-1]"));
+#ifdef __APPLE__
+    press_key(&surface, WUI_TK_UI_KEY_ENTER, WUI_TK_UI_MOD_SUPER);
+#else
+    press_key(&surface, WUI_TK_UI_KEY_ENTER, WUI_TK_UI_MOD_CTRL);
+#endif
+    finish_pytest_worker(&ide, &surface);
+    assert(ide.tests == run && run->passed == 1 && !run->failed && run->count == 4);
+    assert(wui_tk_widget_has_focus(wui_tk_input_widget(filter)) && !strcmp(wui_tk_input_text(filter), query));
+    press_key(&surface, WUI_TK_UI_KEY_ESCAPE, 0);
+    assert(click_widget(&surface, find_widget_with_tooltip(ide.dock_bottom_body, "Run Test Case")));
+    finish_pytest_worker(&ide, &surface);
+    assert(ide.tests == run && run->passed == 1 && run->failed == 1 && run->count == 4);
+    assert(ide.test_selected == 0 && run->items[0].status == WSAP_TEST_FAILED);
+    assert(!wsap_ide_active_tab(&ide));
+    assert(wui_tk_surface_finish(&surface));
+    wsap_ide_destroy(&ide);
+    wui_tk_font_done_session(fonts);
+}
+
 static void test_pytest_panel(const char *root)
 {
     wsap_ide ide;
@@ -1748,6 +1818,8 @@ static void test_pytest_panel(const char *root)
         snprintf(id, sizeof(id), "test_box.py::TestBox::test_volume[%zu]", i);
         run->items[i].id = strdup(id);
         run->items[i].line = 2;
+        if (i == 49 || i == 99)
+            run->items[i].params = strdup(i == 49 ? "color='red'\nsize=100" : "color='red'\nsize=1");
         if (i == 1 || i == 99) {
             run->items[i].status = WSAP_TEST_FAILED;
             run->items[i].line = 3;
@@ -1767,6 +1839,62 @@ static void test_pytest_panel(const char *root)
     assert(ide.test_selected == 48);
     press_panel_button(&surface, body, run->items[50].id);
     assert(ide.test_selected == 50 && wsap_editor_view_cursor_line(tab->editor) == 1);
+    wui_tk_input *filter = ide.dock_test_input;
+    assert(filter && find_widget_with_tooltip(body, "Discover Tests"));
+    assert(find_widget_with_tooltip(body, "Debug Test at Cursor"));
+    wui_tk_widget_focus(wui_tk_input_widget(filter));
+    const char *query = "VOLUME red";
+    wui_tk_ui_event input = wui_tk_ui_event_text(query, strlen(query), 0);
+    assert(wui_tk_surface_dispatch(&surface, &input));
+    wui_tk_surface_prepare(&surface);
+    assert(ide.dock_test_input == filter && wui_tk_widget_has_focus(wui_tk_input_widget(filter)));
+    assert(find_widget_containing(body, "2 matches"));
+    assert(find_widget_containing(body, "color='red' size=100"));
+    assert(ide.test_selected == 49 && find_widget_with_tooltip(body, run->items[49].id));
+    assert(!find_widget_with_tooltip(body, run->items[48].id));
+    assert(find_widget_containing(body, "color='red'"));
+    press_key(&surface, WUI_TK_UI_KEY_DOWN, 0);
+    assert(ide.test_selected == 99);
+    press_key(&surface, WUI_TK_UI_KEY_UP, 0);
+    assert(ide.test_selected == 49);
+    press_key(&surface, WUI_TK_UI_KEY_ENTER, WUI_TK_UI_MOD_SHIFT);
+    assert(wsap_dap_get_state(ide.dap) == WSAP_DAP_IDLE && strstr(ide.toast_text, "trusted folder"));
+    ide.toast_text[0] = '\0';
+#ifdef __APPLE__
+    press_key(&surface, WUI_TK_UI_KEY_ENTER, WUI_TK_UI_MOD_SUPER);
+#else
+    press_key(&surface, WUI_TK_UI_KEY_ENTER, WUI_TK_UI_MOD_CTRL);
+#endif
+    assert(!run->io && strstr(ide.toast_text, "trusted folder"));
+    wui_tk_widget *first = find_widget_with_tooltip(body, run->items[49].id);
+    wui_tk_widget *play = find_widget_with_tooltip(body, "Run Test Case");
+    wui_tk_widget *debug = find_widget_with_tooltip(body, "Debug Test Case");
+    assert(first && play && debug && play->bounds.width > 0 && debug->bounds.width > 0);
+    assert(first->bounds.x + first->bounds.width <= play->bounds.x);
+    assert(play->bounds.x + play->bounds.width <= debug->bounds.x);
+    assert(click_widget(&surface, play) && !run->io);
+    assert(click_widget(&surface, debug) && wsap_dap_get_state(ide.dap) == WSAP_DAP_IDLE);
+    wui_tk_widget_focus(wui_tk_input_widget(filter));
+    wui_tk_input_select_all(filter);
+    query = "size=1";
+    input = wui_tk_ui_event_text(query, strlen(query), 0);
+    assert(wui_tk_surface_dispatch(&surface, &input));
+    assert(ide.test_selected == 99 && !find_widget_with_tooltip(body, run->items[49].id));
+    assert(find_widget_containing(body, "1 match"));
+    wui_tk_input_select_all(filter);
+    query = "color=Red size=100";
+    input = wui_tk_ui_event_text(query, strlen(query), 0);
+    assert(wui_tk_surface_dispatch(&surface, &input));
+    assert(ide.test_selected == 49 && !find_widget_with_tooltip(body, run->items[99].id));
+    wui_tk_input_select_all(filter);
+    query = "nothing matches";
+    input = wui_tk_ui_event_text(query, strlen(query), 0);
+    assert(wui_tk_surface_dispatch(&surface, &input));
+    assert(find_widget_containing(body, "No tests match") && ide.test_selected == SIZE_MAX);
+    press_key(&surface, WUI_TK_UI_KEY_ESCAPE, 0);
+    assert(!*wui_tk_input_text(filter) && ide.test_selected == 0);
+    press_key(&surface, WUI_TK_UI_KEY_ENTER, 0);
+    assert(wsap_editor_view_cursor_line(tab->editor) == 1);
     assert(!wsap_settings_is_path_trusted(&ide.settings, dir));
     assert(wsap_dispatch_action(&ide, WSAP_ACT_PYTHON_RERUN_FAILED_TESTS, NULL));
     assert(ide.tests == run && !run->io);
@@ -3315,6 +3443,7 @@ int main(void)
     test_dock_size_controls();
     test_concurrent_ides_panel_state_isolation();
     test_pytest_panel(root);
+    test_pytest_finder(root);
     test_project_config_lifetime(root);
 
     test_temp_dir_remove(root);

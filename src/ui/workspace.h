@@ -502,7 +502,9 @@ typedef struct wsap_ide {
     struct wsap_pytest *tests;
     size_t test_selected;
     uint64_t tests_last_refresh_ms;
-    bool tests_dirty;
+    uint64_t test_debug_tab, test_debug_revision;
+    wui_tk_input *dock_test_input;
+    bool tests_dirty, tests_reset_filter;
     struct wsap_python_console *consoles[WSAP_CONSOLE_MAX];
     size_t console_count, console_index;
     uint64_t checker_batch;

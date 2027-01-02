@@ -36,7 +36,11 @@ int main(void)
     test_env_isolate(root);
 
     size_t act_count = wsap_action_count();
-    assert(act_count == 557u);
+    assert(act_count == 561u);
+    assert(wsap_action_find("python::DiscoverTests") == WSAP_ACT_PYTHON_DISCOVER_TESTS);
+    assert(wsap_action_find("python::DebugTestAtCursor") == WSAP_ACT_PYTHON_DEBUG_TEST_AT_CURSOR);
+    assert(wsap_action_find("python::RunSelectedTest") == WSAP_ACT_PYTHON_RUN_SELECTED_TEST);
+    assert(wsap_action_find("python::DebugSelectedTest") == WSAP_ACT_PYTHON_DEBUG_SELECTED_TEST);
     const wsap_action_info *all = wsap_action_all();
     for (size_t i = 0u; i < act_count; i++) {
         assert(all[i].id > WSAP_ACT_NONE && all[i].id < WSAP_ACT_COUNT);
@@ -92,6 +96,8 @@ int main(void)
         }
         assert(wsap_keymap_load_file(km, WSAP_EDITOR_DEV_ASSETS_DIR "/keymaps/editor-shortcuts.json",
                                      false, err, sizeof(err)));
+        assert(pane_binding(km, "TestFilter", "secondary-enter") == WSAP_ACT_PYTHON_RUN_SELECTED_TEST);
+        assert(pane_binding(km, "DebugPanel", "secondary-enter") != WSAP_ACT_PYTHON_RUN_SELECTED_TEST);
         static const char *const lists[] = { "HistoryList", "ChangesList", "GitGraph", "ProjectSearchResults" };
         for (size_t list = 0; list < sizeof(lists) / sizeof(lists[0]); ++list) {
             assert(vim_binding(km, lists[list], "vim_mode", "ctrl-o") == WSAP_ACT_PANE_GO_BACK);

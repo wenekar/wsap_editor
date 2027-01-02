@@ -30,6 +30,9 @@ static void tick(wsap_ide *ide, unsigned i)
     if (i > 8000) {
         for (size_t j = 0; j < wsap_dap_console_count(ide->dap); j++)
             fprintf(stderr, "%s\n", wsap_dap_console_get(ide->dap, j));
+        size_t count;
+        const wsap_dap_frame *frames = wsap_dap_frames(ide->dap, &count);
+        if (count) fprintf(stderr, "Stopped in %s at line %u\n", frames[0].name, frames[0].line);
         assert(0 && "Python process timed out");
     }
     wsap_ide_poll_io(ide);
@@ -99,6 +102,14 @@ static void test_debugger(wsap_ide *ide, const char *root)
     assert(wsap_dap_get_state(ide->dap) == WSAP_DAP_IDLE);
     assert(!wsap_settings_is_path_trusted(&ide->settings, root));
     assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_RUN_TESTS_IN_FILE, NULL));
+    assert(ide->modal_kind == WSAP_MODAL_PROMPT && !ide->tests);
+    wsap_modals_close(ide);
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_SHOW_TESTS, NULL));
+    assert(ide->modal_kind == WSAP_MODAL_NONE && !ide->tests);
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_DISCOVER_TESTS, NULL));
+    assert(ide->modal_kind == WSAP_MODAL_PROMPT && !ide->tests);
+    wsap_modals_close(ide);
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_DEBUG_TEST_AT_CURSOR, NULL));
     assert(ide->modal_kind == WSAP_MODAL_PROMPT && !ide->tests);
     wsap_modals_close(ide);
     if (!python || !*python) return;
@@ -183,6 +194,98 @@ static void test_runner(wsap_ide *ide, const char *root, const char *other)
     assert(!ide->tests->io && ide->tests->canceled && !ide->tests_dirty);
 }
 
+static void wait_tests(wsap_ide *ide)
+{
+    assert(ide->tests && ide->tests->io);
+    for (unsigned j = 0; ide->tests->io; ++j) tick(ide, j);
+}
+
+static void test_discovery(wsap_ide *ide, const char *root, const char *other)
+{
+    char config[PATH_MAX], suite[PATH_MAX], path[PATH_MAX], marker[PATH_MAX];
+    test_path_join(config, sizeof(config), root, "pytest.ini");
+    test_path_join(suite, sizeof(suite), root, "generated");
+    test_mkdir_p(suite);
+    test_path_join(path, sizeof(path), suite, "test_rates.py");
+    test_path_join(marker, sizeof(marker), root, "checked-rate");
+    test_write_string(config, "[pytest]\ntestpaths = generated\n");
+    test_write_string(path,
+        "from pathlib import Path\n"
+        "import pytest\n"
+        "@pytest.mark.parametrize('n', [1, 2], ids=['first', 'two :: words'])\n"
+        "def test_rate(n):\n"
+        "    with Path('checked-rate').open('a') as log:\n"
+        "        print(n, file=log)\n"
+        "    assert n == 2\n"
+        "def test_single():\n"
+        "    Path('checked-rate').write_text('single')\n");
+    wsap_python_clear_tests(ide);
+    /* Python can stop twice on a with statement as the context manager exits. */
+    wsap_tab *tab = wsap_ide_open_file(ide, path, 6, 1);
+    assert(tab && wsap_dispatch_action(ide, WSAP_ACT_EDITOR_TOGGLE_BREAKPOINT, NULL));
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_SHOW_TESTS, NULL));
+    wait_tests(ide);
+    struct wsap_pytest *run = ide->tests;
+    assert(run->discovery && run->count == 3 && !run->path && !strcmp(wsap_pytest_path(run, 1), path));
+    assert(!run->failed && !run->passed && access(marker, F_OK) != 0);
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_SHOW_TESTS, NULL) && ide->tests == run && !run->io);
+    ide->test_selected = 1;
+    tab->disk_conflict = true;
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_RUN_SELECTED_TEST, NULL));
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_DEBUG_SELECTED_TEST, NULL));
+    assert(!run->io && wsap_dap_get_state(ide->dap) == WSAP_DAP_EXITED);
+    tab->disk_conflict = false;
+    assert(wsap_ide_open_file(ide, other, 1, 1));
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_RUN_SELECTED_TEST, NULL));
+    wait_tests(ide);
+    assert(ide->tests == run && run->count == 3 && run->passed == 1 && !run->failed);
+    assert(run->items[1].status == WSAP_TEST_PASSED && run->items[0].status == WSAP_TEST_DISCOVERED);
+    assert(remove(marker) == 0);
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_DEBUG_SELECTED_TEST, NULL));
+    assert(wsap_dap_get_state(ide->dap) == WSAP_DAP_STARTING);
+    const wsap_dap_config *launch = wsap_dap_direct_launch(ide->dap);
+    assert(launch && !strcmp(launch->cwd, root) && !strcmp(launch->label, run->items[1].id));
+    assert(!strcmp(launch->program, path) && strstr(launch->label, "[two :: words]"));
+    for (unsigned i = 0; find_variable(ide, "n") == SIZE_MAX; ++i) tick(ide, i);
+    size_t count;
+    const wsap_dap_variable *vars = wsap_dap_variables(ide->dap, &count);
+    assert(!strcmp(vars[find_variable(ide, "n")].value, "2"));
+    assert(wsap_ide_active_tab(ide) == tab && tab->editor->debug_line == 6);
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_DEBUG_SELECTED_TEST, NULL));
+    assert(wsap_dap_get_state(ide->dap) == WSAP_DAP_STOPPED);
+    assert(wsap_dispatch_action(ide, WSAP_ACT_DEBUGGER_CONTINUE, NULL));
+    for (unsigned i = 0; wsap_dap_get_state(ide->dap) != WSAP_DAP_EXITED; ++i) tick(ide, i);
+    assert(wsap_dap_exit_code(ide->dap) == 0);
+    FILE *log = fopen(marker, "r");
+    char text[64];
+    assert(log && fgets(text, sizeof(text), log) && !strcmp(text, "2\n") && fgetc(log) == EOF);
+    fclose(log);
+    assert(remove(marker) == 0);
+
+    assert(wsap_ide_open_file(ide, path, 3, 1));
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_DEBUG_TEST_AT_CURSOR, NULL));
+    wait_tests(ide);
+    assert(ide->tests->discovery && ide->tests->count == 2 && ide->test_selected == 0);
+    assert(!strcmp(ide->tests->items[1].params, "n=2"));
+    assert(wsap_dap_get_state(ide->dap) == WSAP_DAP_EXITED && access(marker, F_OK) != 0);
+
+    assert(wsap_ide_open_file(ide, path, 9, 1));
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_DEBUG_TEST_AT_CURSOR, NULL));
+    assert(wsap_ide_open_file(ide, other, 1, 1));
+    wait_tests(ide);
+    assert(ide->tests->count == 1 && wsap_dap_get_state(ide->dap) == WSAP_DAP_EXITED);
+    assert(access(marker, F_OK) != 0);
+    assert(wsap_ide_open_file(ide, path, 9, 1));
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_DEBUG_TEST_AT_CURSOR, NULL));
+    wait_tests(ide);
+    assert(wsap_dap_get_state(ide->dap) == WSAP_DAP_STARTING);
+    for (unsigned i = 0; wsap_dap_get_state(ide->dap) != WSAP_DAP_EXITED; ++i) tick(ide, i);
+    assert(!wsap_dap_exit_code(ide->dap) && remove(marker) == 0);
+    assert(wsap_dispatch_action(ide, WSAP_ACT_PYTHON_DISCOVER_TESTS, NULL));
+    wait_tests(ide);
+    assert(ide->tests->count == 3 && !ide->tests->path && access(marker, F_OK) != 0);
+}
+
 static void run_script(wsap_ide *ide, const char *root)
 {
     char path[PATH_MAX];
@@ -245,6 +348,7 @@ int main(void)
             assert(!strcmp(wsap_settings_python_venv(&ide.settings, a), venv));
             assert(!ide.lsp);
             test_runner(&ide, a, path);
+            test_discovery(&ide, a, path);
             run_script(&ide, a);
             test_run_tool(b, (const char *const[]){python, "-m", "venv", "--without-pip", ".venv", NULL});
             assert(wsap_settings_add_trusted_path(&ide.settings, b));

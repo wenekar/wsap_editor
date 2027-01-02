@@ -10,6 +10,14 @@ bool wsap_python_source(const wsap_tab *tab);
  * before saving the active file or launching any project code. */
 void wsap_python_action(wsap_ide *ide, wsap_action_id action);
 
+/* Collects tests when the user first opens an empty Tests panel in a trusted
+ * project or standalone Python file. Leaves unsaved edits in memory. */
+void wsap_python_find_tests(wsap_ide *ide);
+
+/* Runs or debugs the case at index after checking its original folder and
+ * saving its source. Rejects a busy worker or an invalid selection. */
+void wsap_python_test_case(wsap_ide *ide, size_t index, bool debug);
+
 /* Reads one batch of pytest results. Returns true when the dock refreshed. */
 bool wsap_python_poll_tests(wsap_ide *ide);
 

@@ -6,6 +6,7 @@
 #include "ide/python/pytest.h"
 #include "platform/clock.h"
 #include "platform/path.h"
+#include "ui/debug.h"
 #include "ui/modals.h"
 #include "ui/panels.h"
 
@@ -44,26 +45,43 @@ struct trust_request {
     struct wsap_cursor selection;
 };
 
+static bool request_matches(const struct trust_request *request)
+{
+    wsap_ide *ide = request->ide;
+    if (request->action == WSAP_ACT_PYTHON_DISCOVER_TESTS) {
+        const char *project = wsap_ide_python_root(ide);
+        if (!request->tab) return project && !strcmp(project, request->root);
+        if (project) return false;
+    }
+    wsap_tab *tab = wsap_ide_active_tab(ide);
+    if (!wsap_python_source(tab) || request->tab != tab->id ||
+        request->revision != editor_document_revision(tab->editor->doc)) return false;
+    if (request->action == WSAP_ACT_PYTHON_RUN_SELECTION ||
+        request->action == WSAP_ACT_PYTHON_DEBUG_TEST_AT_CURSOR ||
+        request->action == WSAP_ACT_PYTHON_RUN_TEST_AT_CURSOR) {
+        const struct wsap_cursor *cursor = wsap_cursors_primary_const(&tab->editor->cursors);
+        if (!cursor || cursor->anchor != request->selection.anchor ||
+            cursor->head != request->selection.head) return false;
+    }
+    char *root = wsap_ide_source_root(ide, tab->path);
+    bool matches = root && !strcmp(root, request->root);
+    free(root);
+    return matches;
+}
+
 static void confirm_python(enum wsap_dirty_choice choice, void *data)
 {
     struct trust_request *request = data;
     wsap_ide *ide = request->ide;
     if (choice == WSAP_DIRTY_SAVE) {
-        wsap_tab *tab = wsap_ide_active_tab(ide);
-        char *root = wsap_python_source(tab) ? wsap_ide_source_root(ide, tab->path) : NULL;
-        const struct wsap_cursor *cursor = root ? wsap_cursors_primary_const(&tab->editor->cursors) : NULL;
-        if (!root || strcmp(root, request->root) || request->tab != tab->id ||
-            request->revision != editor_document_revision(tab->editor->doc) ||
-            (request->action == WSAP_ACT_PYTHON_RUN_SELECTION && (!cursor ||
-             cursor->anchor != request->selection.anchor || cursor->head != request->selection.head))) {
+        if (!request_matches(request)) {
             wsap_ide_show_toast(ide, "Source changed. Run the command again.", NULL);
-        } else if (wsap_settings_add_trusted_path(&ide->settings, root)) {
+        } else if (wsap_settings_add_trusted_path(&ide->settings, request->root)) {
             wsap_ide_reload_project_configs(ide);
             if (!wsap_ide_save_settings(ide))
                 wsap_ide_show_toast(ide, "This folder is trusted for the current session", NULL);
             wsap_python_action(ide, request->action);
         }
-        free(root);
     }
     free(request->root);
     free(request);
@@ -118,8 +136,42 @@ void wsap_python_clear_tests(wsap_ide *ide)
     if (!ide->tests) return;
     wsap_pytest_free(ide->tests);
     ide->tests = NULL;
-    ide->test_selected = 0;
+    ide->test_debug_tab = 0;
+    ide->test_selected = SIZE_MAX;
     refresh_tests(ide);
+}
+
+static void install_tests(wsap_ide *ide, struct wsap_pytest *run, const wsap_tab *debug_tab)
+{
+    if (!run) {
+        wsap_ide_show_toast(ide, "Could not start pytest with the selected interpreter", NULL);
+        return;
+    }
+    wsap_pytest_free(ide->tests);
+    ide->tests = run;
+    ide->test_selected = SIZE_MAX;
+    ide->test_debug_tab = debug_tab ? debug_tab->id : 0;
+    ide->test_debug_revision = debug_tab ? editor_document_revision(debug_tab->editor->doc) : 0;
+    ide->tests_dirty = false;
+    ide->tests_last_refresh_ms = 0;
+    ide->tests_reset_filter = true;
+}
+
+static void finish_test_selection(wsap_ide *ide)
+{
+    struct wsap_pytest *run = ide->tests;
+    uint64_t tab_id = ide->test_debug_tab;
+    ide->test_debug_tab = 0;
+    if (ide->test_selected == SIZE_MAX && run->count) ide->test_selected = 0;
+    if (!tab_id || run->canceled || run->failed || *run->message || run->count != 1) return;
+    wsap_tab *tab = wsap_ide_active_tab(ide);
+    if (!wsap_python_source(tab) || tab->id != tab_id || strcmp(tab->path, run->path) ||
+        editor_document_revision(tab->editor->doc) != ide->test_debug_revision ||
+        ide->modal_kind != WSAP_MODAL_NONE) {
+        wsap_ide_show_toast(ide, "Source changed. Select a test to debug.", NULL);
+        return;
+    }
+    wsap_python_test_case(ide, 0, true);
 }
 
 bool wsap_python_poll_tests(wsap_ide *ide)
@@ -136,6 +188,7 @@ bool wsap_python_poll_tests(wsap_ide *ide)
                     break;
                 }
         }
+        if (!run->io) finish_test_selection(ide);
     }
     if (!ide->tests_dirty) return false;
     /* Batch progress while a fast test suite writes many small reports. */
@@ -144,23 +197,6 @@ bool wsap_python_poll_tests(wsap_ide *ide)
     ide->tests_last_refresh_ms = now;
     refresh_tests(ide);
     return true;
-}
-
-static void start_tests(wsap_ide *ide, const char *root, const char *python, const char *path,
-                        const char *venv, uint32_t line, bool rerun)
-{
-    struct wsap_pytest *run = wsap_pytest_start(root, path, python, venv, line,
-                                               rerun ? ide->tests : NULL);
-    if (!run) {
-        wsap_ide_show_toast(ide, "Could not start pytest with the selected interpreter", NULL);
-        return;
-    }
-    wsap_pytest_free(ide->tests);
-    ide->tests = run;
-    ide->test_selected = SIZE_MAX;
-    ide->tests_dirty = false;
-    ide->tests_last_refresh_ms = 0;
-    wsap_ide_activate_dock_panel(ide, WSAP_PANEL_TESTS);
 }
 
 char *wsap_ide_python_interpreter(const wsap_ide *ide, const char *root, const char *path, char **venv)
@@ -175,15 +211,99 @@ char *wsap_ide_python_interpreter(const wsap_ide *ide, const char *root, const c
     return python;
 }
 
+void wsap_python_find_tests(wsap_ide *ide)
+{
+    if (ide->tests) return;
+    const char *root = wsap_ide_python_root(ide);
+    wsap_tab *tab = wsap_ide_active_tab(ide);
+    const char *path = !root && wsap_python_source(tab) ? tab->path : NULL;
+    char *folder = path ? wsap_ide_source_root(ide, path) : NULL;
+    if (!root) root = folder;
+    if (root && wsap_settings_is_path_trusted(&ide->settings, root)) {
+        char *venv, *python = wsap_ide_python_interpreter(ide, root, path ? path : root, &venv);
+        if (python) install_tests(ide, wsap_pytest_discover(root, path, python, venv, 0), NULL);
+        else wsap_ide_show_toast(ide, "Python not found. Select a Python interpreter.", NULL);
+        free(python);
+        free(venv);
+    }
+    free(folder);
+}
+
+static bool test_source_ready(wsap_ide *ide, const char *source)
+{
+    const char *root = ide->tests->root;
+    char *path = realpath(source, NULL);
+    char *current = path ? wsap_ide_source_root(ide, path) : NULL;
+    bool trusted = current && !strcmp(current, root) && wsap_settings_is_path_trusted(&ide->settings, root);
+    free(current);
+    if (!trusted) {
+        wsap_ide_show_toast(ide, "Open the test file in its trusted folder and discover tests again", NULL);
+        free(path);
+        return false;
+    }
+    wsap_pane *pane;
+    size_t index;
+    wsap_tab *tab = wsap_ide_last_file_tab(ide, path, &pane, &index) ? pane->tabs[index] : NULL;
+    free(path);
+    if (!tab) return true;
+    if (wsap_python_source(tab)) return wsap_ide_save_source(ide, tab);
+    wsap_ide_show_toast(ide, "Open the test as a Python file first", NULL);
+    return false;
+}
+
+static bool debugger_available(wsap_ide *ide)
+{
+    wsap_dap_state state = wsap_dap_get_state(ide->dap);
+    if (!ide->pending_launch && (state == WSAP_DAP_IDLE || state == WSAP_DAP_EXITED)) return true;
+    wsap_ide_show_toast(ide, "Stop the current debug session first", NULL);
+    return false;
+}
+
+void wsap_python_test_case(wsap_ide *ide, size_t index, bool debug)
+{
+    struct wsap_pytest *run = ide->tests;
+    const char *path = wsap_pytest_path(run, index);
+    if (!path || run->items[index].collection) {
+        wsap_ide_show_toast(ide, "Select a test case in the Tests panel", NULL);
+        return;
+    }
+    if (run->io) {
+        wsap_ide_show_toast(ide, "Stop the current test run first", NULL);
+        return;
+    }
+    if ((debug && !debugger_available(ide)) || !test_source_ready(ide, path)) return;
+    char *venv, *python = wsap_ide_python_interpreter(ide, run->root, run->path ? path : run->root, &venv);
+    if (!python) {
+        wsap_ide_show_toast(ide, "Python not found. Select a Python interpreter.", NULL);
+    } else if (debug) {
+        wsap_dap_config config;
+        if (wsap_pytest_debug_config(run, index, python, &config)) {
+            ide->test_selected = index;
+            wsap_debug_start(ide, &config);
+            wsap_dap_config_clear(&config);
+        } else {
+            wsap_ide_show_toast(ide, "Could not prepare the pytest debugger", NULL);
+        }
+    } else if (wsap_pytest_run_case(run, index, python, venv)) {
+        ide->test_selected = index;
+        ide->tests_last_refresh_ms = 0;
+        wsap_ide_activate_dock_panel(ide, WSAP_PANEL_TESTS);
+    } else {
+        wsap_ide_show_toast(ide, "Could not run the selected test", NULL);
+    }
+    free(python);
+    free(venv);
+}
+
 static void execute(wsap_ide *ide, wsap_action_id action, wsap_tab *tab,
                     const char *root, const char *path)
 {
-    char *venv, *python = wsap_ide_python_interpreter(ide, root, path, &venv);
+    char *venv, *python = wsap_ide_python_interpreter(ide, root, path ? path : root, &venv);
     if (!python) {
         wsap_ide_show_toast(ide, "Python not found. Select a Python interpreter.", NULL);
     } else if (action == WSAP_ACT_PYTHON_RUN_SELECTION || action == WSAP_ACT_PYTHON_SHOW_CONSOLE) {
         wsap_python_open_console(ide, root, python, venv, action == WSAP_ACT_PYTHON_RUN_SELECTION ? tab : NULL);
-    } else if (!tab || wsap_ide_save_source(ide, tab)) {
+    } else if (action == WSAP_ACT_PYTHON_DISCOVER_TESTS || !tab || wsap_ide_save_source(ide, tab)) {
         switch (action) {
         case WSAP_ACT_PYTHON_DEBUG_FILE:
             if (wsap_dap_start_python(ide->dap, python, path, root)) {
@@ -197,13 +317,24 @@ static void execute(wsap_ide *ide, wsap_action_id action, wsap_tab *tab,
             if (!run_file(ide, root, python, path, venv))
                 wsap_ide_show_toast(ide, "Could not run the Python file", NULL);
             break;
+        case WSAP_ACT_PYTHON_DISCOVER_TESTS:
+        case WSAP_ACT_PYTHON_DEBUG_TEST_AT_CURSOR:
         case WSAP_ACT_PYTHON_RUN_TEST_AT_CURSOR:
         case WSAP_ACT_PYTHON_RUN_TESTS_IN_FILE:
         case WSAP_ACT_PYTHON_RERUN_FAILED_TESTS: {
-            uint32_t line = action == WSAP_ACT_PYTHON_RUN_TEST_AT_CURSOR
+            bool debug = action == WSAP_ACT_PYTHON_DEBUG_TEST_AT_CURSOR;
+            bool discover = action == WSAP_ACT_PYTHON_DISCOVER_TESTS;
+            bool rerun = action == WSAP_ACT_PYTHON_RERUN_FAILED_TESTS;
+            uint32_t line = (debug || action == WSAP_ACT_PYTHON_RUN_TEST_AT_CURSOR)
                           ? wsap_editor_view_cursor_line(tab->editor) + 1 : 0;
-            start_tests(ide, root, python, path, venv, line,
-                        action == WSAP_ACT_PYTHON_RERUN_FAILED_TESTS);
+            struct wsap_pytest *run = discover || debug
+                ? wsap_pytest_discover(root, path, python, venv, line)
+                : wsap_pytest_start(root, path, python, venv, line, rerun ? ide->tests : NULL);
+            install_tests(ide, run, debug ? tab : NULL);
+            if (run) {
+                if (discover || debug) wsap_ide_focus_dock_panel(ide, WSAP_PANEL_TESTS);
+                else wsap_ide_activate_dock_panel(ide, WSAP_PANEL_TESTS);
+            }
             break;
         }
         default: break;
@@ -220,19 +351,20 @@ static void rerun_failures(wsap_ide *ide)
         wsap_ide_show_toast(ide, "No failed tests to rerun", NULL);
         return;
     }
-    char *path = realpath(run->path, NULL);
-    char *root = path ? wsap_ide_source_root(ide, path) : NULL;
-    if (!root || strcmp(root, run->root) || !wsap_settings_is_path_trusted(&ide->settings, root)) {
-        wsap_ide_show_toast(ide, "Open the test file in a trusted folder and run it again", NULL);
+    if (run->path) {
+        if (!test_source_ready(ide, run->path)) return;
     } else {
-        wsap_pane *pane;
-        size_t index;
-        wsap_tab *tab = wsap_ide_last_file_tab(ide, path, &pane, &index) ? pane->tabs[index] : NULL;
-        if (!tab || wsap_python_source(tab))
-            execute(ide, WSAP_ACT_PYTHON_RERUN_FAILED_TESTS, tab, root, path);
+        const char *root = wsap_project_root_for_path(ide->project, run->root);
+        if (!root || strcmp(root, run->root) || !wsap_settings_is_path_trusted(&ide->settings, root)) {
+            wsap_ide_show_toast(ide, "Discover tests again in a trusted project", NULL);
+            return;
+        }
+        for (size_t i = 0; i < run->count; ++i) {
+            if (run->items[i].status == WSAP_TEST_FAILED && !run->items[i].collection &&
+                !test_source_ready(ide, run->items[i].path)) return;
+        }
     }
-    free(root);
-    free(path);
+    execute(ide, WSAP_ACT_PYTHON_RERUN_FAILED_TESTS, NULL, run->root, run->path);
 }
 
 void wsap_python_action(wsap_ide *ide, wsap_action_id action)
@@ -248,12 +380,18 @@ void wsap_python_action(wsap_ide *ide, wsap_action_id action)
     }
     if (action == WSAP_ACT_PYTHON_STOP_TESTS) {
         if (ide->tests && ide->tests->io) {
+            ide->test_debug_tab = 0;
             wsap_pytest_cancel(ide->tests);
             refresh_tests(ide);
         }
         return;
     }
+    if (action == WSAP_ACT_PYTHON_RUN_SELECTED_TEST || action == WSAP_ACT_PYTHON_DEBUG_SELECTED_TEST) {
+        wsap_python_test_case(ide, ide->test_selected, action == WSAP_ACT_PYTHON_DEBUG_SELECTED_TEST);
+        return;
+    }
     if (ide->tests && ide->tests->io && (action == WSAP_ACT_PYTHON_RUN_TEST_AT_CURSOR ||
+        action == WSAP_ACT_PYTHON_DISCOVER_TESTS || action == WSAP_ACT_PYTHON_DEBUG_TEST_AT_CURSOR ||
         action == WSAP_ACT_PYTHON_RUN_TESTS_IN_FILE || action == WSAP_ACT_PYTHON_RERUN_FAILED_TESTS)) {
         wsap_ide_show_toast(ide, "Stop the current test run first", NULL);
         return;
@@ -262,8 +400,10 @@ void wsap_python_action(wsap_ide *ide, wsap_action_id action)
         rerun_failures(ide);
         return;
     }
-    wsap_tab *tab = wsap_ide_active_tab(ide);
-    if (!wsap_python_source(tab)) {
+    if (action == WSAP_ACT_PYTHON_DEBUG_TEST_AT_CURSOR && !debugger_available(ide)) return;
+    const char *project = action == WSAP_ACT_PYTHON_DISCOVER_TESTS ? wsap_ide_python_root(ide) : NULL;
+    wsap_tab *tab = project ? NULL : wsap_ide_active_tab(ide);
+    if (!project && !wsap_python_source(tab)) {
         if (action == WSAP_ACT_PYTHON_SHOW_CONSOLE && ide->console_count) {
             wsap_ide_focus_dock_panel(ide, WSAP_PANEL_PYTHON);
             return;
@@ -271,7 +411,7 @@ void wsap_python_action(wsap_ide *ide, wsap_action_id action)
         wsap_ide_show_toast(ide, "Open a saved Python source file first", NULL);
         return;
     }
-    char *root = wsap_ide_source_root(ide, tab->path);
+    char *root = project ? strdup(project) : wsap_ide_source_root(ide, tab->path);
     if (!root) {
         wsap_ide_show_toast(ide, "Could not locate the Python project", NULL);
         return;
@@ -283,10 +423,11 @@ void wsap_python_action(wsap_ide *ide, wsap_action_id action)
             return;
         }
         *request = (struct trust_request){
-            .ide = ide, .tab = tab->id, .revision = editor_document_revision(tab->editor->doc),
+            .ide = ide, .tab = tab ? tab->id : 0,
+            .revision = tab ? editor_document_revision(tab->editor->doc) : 0,
             .action = action, .root = root,
         };
-        const struct wsap_cursor *cursor = wsap_cursors_primary_const(&tab->editor->cursors);
+        const struct wsap_cursor *cursor = tab ? wsap_cursors_primary_const(&tab->editor->cursors) : NULL;
         if (cursor) request->selection = *cursor;
         char message[PATH_MAX + 128];
         snprintf(message, sizeof(message), "Allow code execution, tasks, and debug configurations in %s?", root);
@@ -295,6 +436,6 @@ void wsap_python_action(wsap_ide *ide, wsap_action_id action)
         return;
     }
 
-    execute(ide, action, tab, root, tab->path);
+    execute(ide, action, tab, root, tab ? tab->path : NULL);
     free(root);
 }

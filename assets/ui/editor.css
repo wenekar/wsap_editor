@@ -164,13 +164,17 @@
 .ide-console-state.ready { color: var(--git-added); }
 .ide-console-state.stopped { color: var(--danger); }
 .ide-console-bar, .ide-test-bar { gap: 6px; min-height: 34px; padding: 3px 8px; }
+.ide-test-bar .text-input { min-width: 148px; width: grow; height: 26px; padding: 0 8px; background: var(--control-bg); }
 .ide-test-count { flex-shrink: 0; padding: 0 4px; color: var(--muted); }
 .ide-test-count.passed { color: var(--git-added); }
 .ide-test-count.failed { color: var(--danger); }
-.ide-test-result { width: grow; min-width: 0; height: 26px; flex-shrink: 0; overflow: clip; }
+.ide-test-row { flex-direction: row; width: grow; min-width: 0; height: 28px; flex-shrink: 0; padding: 0 6px 0 0; gap: 4px; align-items: center; }
+.ide-test-result { width: grow; min-width: 0; height: 26px; overflow: clip; }
 .ide-test-result .ide-row, .ide-review-row .ide-row { height: grow; padding: 0; }
 .ide-test-result .ide-action-content, .ide-review-row .ide-action-content { justify-content: flex-start; padding: 0 10px; }
 .ide-test-name, .ide-review-name { width: grow; min-width: 0; color: var(--fg); }
+.ide-test-name.with-params { width: fit; max-width: 90%; flex-shrink: 0; }
+.ide-test-params { width: grow; min-width: 0; color: var(--muted); font-size: 12px; }
 .ide-test-message { width: grow; min-width: 0; flex-shrink: 0; padding: 8px; color: var(--fg); font-family: var(--buffer-family); font-size: 13px; }
 .ide-debug-columns { flex-direction: row; width: grow; height: grow; min-height: 0; align-items: stretch; overflow-x: auto; }
 .ide-debug-columns .ide-scroll-list { min-width: 190px; min-height: 0; overflow-x: clip; }

@@ -1,7 +1,7 @@
 {
   "source": "zed-industries/zed default-{linux,macos,windows}.json",
-  "total_union": 650,
-  "ide_count": 557,
+  "total_union": 654,
+  "ide_count": 561,
   "excluded_count": 93,
   "ide_actions": [
     {
@@ -7797,6 +7797,48 @@
       "contexts": []
     },
     {
+      "enum": "WSAP_ACT_PYTHON_DEBUG_SELECTED_TEST",
+      "name": "python::DebugSelectedTest",
+      "label": "Python: Debug Selected Test",
+      "namespace": "python",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "has_arg": false,
+      "sample_bindings": {},
+      "contexts": []
+    },
+    {
+      "enum": "WSAP_ACT_PYTHON_DEBUG_TEST_AT_CURSOR",
+      "name": "python::DebugTestAtCursor",
+      "label": "Python: Debug Test at Cursor",
+      "namespace": "python",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "has_arg": false,
+      "sample_bindings": {},
+      "contexts": []
+    },
+    {
+      "enum": "WSAP_ACT_PYTHON_DISCOVER_TESTS",
+      "name": "python::DiscoverTests",
+      "label": "Python: Discover Tests",
+      "namespace": "python",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "has_arg": false,
+      "sample_bindings": {},
+      "contexts": []
+    },
+    {
       "enum": "WSAP_ACT_PYTHON_INTERRUPT_CONSOLE",
       "name": "python::InterruptConsole",
       "label": "Python: Interrupt Console",
@@ -7828,6 +7870,20 @@
       "enum": "WSAP_ACT_PYTHON_RUN_FILE",
       "name": "python::RunFile",
       "label": "Python: Run File",
+      "namespace": "python",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "has_arg": false,
+      "sample_bindings": {},
+      "contexts": []
+    },
+    {
+      "enum": "WSAP_ACT_PYTHON_RUN_SELECTED_TEST",
+      "name": "python::RunSelectedTest",
+      "label": "Python: Run Selected Test",
       "namespace": "python",
       "platforms": [
         "linux",

@@ -3713,6 +3713,7 @@ void wsap_ide_focus_dock_panel(wsap_ide *ide, wsap_dock_panel_id panel_id)
 {
     int dock = wsap_ide_dock_of_panel(ide, panel_id);
     if (dock < 0) return;
+    if (panel_id == WSAP_PANEL_TESTS && !ide->tests) wsap_python_find_tests(ide);
     wsap_ide_activate_dock_panel(ide, panel_id);
     wsap_ide_refocus_dock(ide, dock);
 }
@@ -3736,6 +3737,9 @@ void wsap_ide_refocus_dock(wsap_ide *ide, int dock)
         break;
     case WSAP_PANEL_DEBUG:
         if (ide->dock_watch_input) target = wui_tk_input_widget(ide->dock_watch_input);
+        break;
+    case WSAP_PANEL_TESTS:
+        if (ide->dock_test_input) target = wui_tk_input_widget(ide->dock_test_input);
         break;
     case WSAP_PANEL_PYTHON:
         if (ide->console_count && ide->dock_python_input && wui_tk_input_widget(ide->dock_python_input)->parent)
@@ -6320,6 +6324,8 @@ void wsap_ide_fill_context(const wsap_ide *ide, const char *const **out_flags,
             break;
         case WSAP_FOCUS_DEBUG_PANEL:
             flags_buf[nf++] = "DebugPanel";
+            if (ide->dock_test_input && wui_tk_widget_has_focus(wui_tk_input_widget(ide->dock_test_input)))
+                flags_buf[nf++] = "TestFilter";
             break;
         case WSAP_FOCUS_VARIABLES:
             flags_buf[nf++] = "VariableList";
