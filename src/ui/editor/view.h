@@ -639,8 +639,11 @@ void wsap_editor_view_unfold_all(wsap_editor_view *view);
  * newly allocated UTF-8 string. Caller frees with free(). Returns NULL if empty. */
 char *wsap_editor_view_copy_selection(const wsap_editor_view *view);
 
-/* Cuts the selected text, returning it as a newly allocated string. */
-char *wsap_editor_view_cut_selection(wsap_editor_view *view);
+/* Passes the selected text to take and removes it from the document when take returns true.
+ * The text is valid only during the call. Returns false and leaves the document unchanged when
+ * nothing is selected, the view is read-only, or take refuses the text. */
+bool wsap_editor_view_cut_selection(wsap_editor_view *view,
+                                    bool (*take)(void *ud, const char *text), void *ud);
 
 /* Shows or hides an inline popup anchored near the primary caret. Shows text as
  * written, followed by rendered markdown. Any string can be NULL. Clears any

@@ -9773,22 +9773,25 @@ char *wsap_editor_view_copy_selection(const wsap_editor_view *view)
     return copy_document_selection(view);
 }
 
-char *wsap_editor_view_cut_selection(wsap_editor_view *view)
+bool wsap_editor_view_cut_selection(wsap_editor_view *view,
+                                    bool (*take)(void *ud, const char *text), void *ud)
 {
-    if (!view || !view->doc || view->read_only) return NULL;
+    if (!view || !view->doc || view->read_only) return false;
     /* Popup text is read-only; refuse cut so document selection is not silently deleted. */
     size_t ps = 0u, pe = 0u;
     if (view->popup_visible && view->popup_has_sel &&
         wui_tk_text_select_range(&view->popup_sel, &ps, &pe) && pe > ps) {
-        return NULL;
+        return false;
     }
-    char *copied = copy_document_selection(view);
-    if (!copied) return NULL;
+    char *text = copy_document_selection(view);
+    bool taken = text && take(ud, text);
+    free(text);
+    if (!taken) return false;
     editor_document_break_undo(view->doc);
     wsap_edit_insert(&view->cursors, view->doc, "", 0u);
     wsap_editor_view_notify_change(view);
     wui_tk_widget_invalidate_flags(&view->widget, WUI_TK_WIDGET_INVALIDATE_PAINT);
-    return copied;
+    return true;
 }
 
 void wsap_editor_view_set_popup(wsap_editor_view *view,

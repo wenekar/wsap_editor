@@ -430,6 +430,18 @@ static void check_popup_resize(wsap_editor_view *view, wui_tk_surface *surface, 
     wui_tk_scene_destroy(&scene);
 }
 
+struct clipboard {
+    bool busy;
+    char text[16];
+};
+
+static bool clipboard_take(void *ud, const char *text)
+{
+    struct clipboard *clipboard = ud;
+    snprintf(clipboard->text, sizeof(clipboard->text), "%s", text);
+    return !clipboard->busy;
+}
+
 static void check_popup_cut_capture_and_folds(wsap_editor_view *view, wui_tk_surface *surface)
 {
     wui_tk_scene scene = { 0 };
@@ -444,10 +456,27 @@ static void check_popup_cut_capture_and_folds(wsap_editor_view *view, wui_tk_sur
     char *copied = wsap_editor_view_copy_selection(view);
     assert(copied && strcmp(copied, "popup text") == 0);
     free(copied);
-    char *cut = wsap_editor_view_cut_selection(view);
-    assert(cut == NULL);
+    struct clipboard clipboard = { .busy = true };
+    assert(!wsap_editor_view_cut_selection(view, clipboard_take, &clipboard) && !clipboard.text[0]);
     char *doc_text = editor_text_dup(editor_document_text(view->doc), NULL);
     assert(doc_text && strncmp(doc_text, "word", 4u) == 0);
+
+    /* A clipboard that refuses the text must not cost the user the selection. */
+    view->popup_has_sel = false;
+    assert(!wsap_editor_view_cut_selection(view, clipboard_take, &clipboard));
+    assert(strcmp(clipboard.text, "word") == 0);
+    char *kept = editor_text_dup(editor_document_text(view->doc), NULL);
+    assert(kept && strcmp(kept, doc_text) == 0);
+    free(kept);
+    clipboard.busy = false;
+    assert(wsap_editor_view_cut_selection(view, clipboard_take, &clipboard));
+    kept = editor_text_dup(editor_document_text(view->doc), NULL);
+    assert(kept && strcmp(kept, doc_text + 4) == 0);
+    free(kept);
+    assert(editor_document_undo(view->doc, NULL));
+    kept = editor_text_dup(editor_document_text(view->doc), NULL);
+    assert(kept && strcmp(kept, doc_text) == 0);
+    free(kept);
     free(doc_text);
 
     /* Capture-lost clears all active drag flags cleanly. */

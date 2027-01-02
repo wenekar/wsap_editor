@@ -216,16 +216,25 @@ void wsap_dispatch_refresh_edit(wsap_ide *ide, wsap_editor_view *ev)
     refresh_caret(notified ? NULL : ide, ev, true);
 }
 
-static void copy_text_to_clipboard(wsap_ide *ide, const char *text)
+/* Shows a toast and returns false when the platform does not take the text. */
+static bool copy_text_to_clipboard(wsap_ide *ide, const char *text)
 {
     if (!ide || !text || !text[0]) {
-        return;
+        return true;
     }
 #ifdef WUI_TK_ENABLE_YASL
-    if (ide->window) {
-        wui_tk_yasl_window_copy(ide->window, WUI_TK_YASL_CLIPBOARD, text);
+    if (ide->window &&
+        wui_tk_yasl_window_copy(ide->window, WUI_TK_YASL_CLIPBOARD, text) != WUI_TK_OK) {
+        wsap_ide_show_toast(ide, "Could not copy to the clipboard", NULL);
+        return false;
     }
 #endif
+    return true;
+}
+
+static bool take_cut_text(void *ud, const char *text)
+{
+    return copy_text_to_clipboard(ud, text);
 }
 
 void wsap_dispatch_copy_text(void *ud, const char *text)
@@ -289,8 +298,7 @@ void wsap_dispatch_copy_path(wsap_ide *ide, const char *path, bool relative)
 {
     if (!ide || !path || !*path) return;
     if (relative) path = relative_file_path(ide, path);
-    copy_text_to_clipboard(ide, path);
-    wsap_ide_show_toast(ide, path, NULL);
+    if (copy_text_to_clipboard(ide, path)) wsap_ide_show_toast(ide, path, NULL);
 }
 
 static void copy_location(wsap_ide *ide, const char *path, uint32_t first,
@@ -315,8 +323,7 @@ void wsap_dispatch_copy_diagnostic(wsap_ide *ide, bool location, const char *mes
         if (path && *path) copy_location(ide, path, line, line, column);
         else wsap_ide_show_toast(ide, "Save the file to copy its location", NULL);
     } else if (message && *message) {
-        copy_text_to_clipboard(ide, message);
-        wsap_ide_show_toast(ide, message, NULL);
+        if (copy_text_to_clipboard(ide, message)) wsap_ide_show_toast(ide, message, NULL);
     } else {
         wsap_ide_show_toast(ide, "The diagnostic has no message", NULL);
     }
@@ -3162,8 +3169,8 @@ bool wsap_dispatch_action(wsap_ide *ide, wsap_action_id id, const char *arg_json
         if (ev) {
             char *text = wsap_editor_view_copy_selection(ev);
             if (text) {
-                copy_text_to_clipboard(ide, text);
-                wsap_ide_show_toast(ide, "Copied selection", NULL);
+                if (copy_text_to_clipboard(ide, text))
+                    wsap_ide_show_toast(ide, "Copied selection", NULL);
                 free(text);
             }
         }
@@ -3171,14 +3178,8 @@ bool wsap_dispatch_action(wsap_ide *ide, wsap_action_id id, const char *arg_json
     }
     case WSAP_ACT_EDITOR_CUT: {
         wsap_editor_view *ev = wsap_ide_active_editor(ide);
-        if (ev && !ev->read_only) {
-            char *text = wsap_editor_view_cut_selection(ev);
-            if (text) {
-                copy_text_to_clipboard(ide, text);
-                free(text);
-                wsap_dispatch_refresh_edit(ide, ev);
-            }
-        }
+        if (wsap_editor_view_cut_selection(ev, take_cut_text, ide))
+            wsap_dispatch_refresh_edit(ide, ev);
         return true;
     }
     case WSAP_ACT_EDITOR_PASTE:
@@ -4192,16 +4193,16 @@ bool wsap_dispatch_action(wsap_ide *ide, wsap_action_id id, const char *arg_json
     case WSAP_ACT_KEYMAP_EDITOR_COPY_ACTION: {
         const wsap_keybinding *kb = wsap_keymap_get(ide->keymap, wsap_panels_keymap_selection(ide));
         if (kb && kb->action_name) {
-            copy_text_to_clipboard(ide, kb->action_name);
-            wsap_ide_show_toast(ide, kb->action_name, NULL);
+            if (copy_text_to_clipboard(ide, kb->action_name))
+                wsap_ide_show_toast(ide, kb->action_name, NULL);
         }
         return true;
     }
     case WSAP_ACT_KEYMAP_EDITOR_COPY_CONTEXT: {
         const wsap_keybinding *kb = wsap_keymap_get(ide->keymap, wsap_panels_keymap_selection(ide));
         if (kb && kb->context) {
-            copy_text_to_clipboard(ide, kb->context);
-            wsap_ide_show_toast(ide, kb->context, NULL);
+            if (copy_text_to_clipboard(ide, kb->context))
+                wsap_ide_show_toast(ide, kb->context, NULL);
         }
         return true;
     }
