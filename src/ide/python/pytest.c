@@ -3,6 +3,7 @@
 
 #include "ide/python/pytest.h"
 #include "ide/config_file.h"
+#include "ide/debug/config.h"
 #include "platform/path.h"
 #include "ide/python/python.h"
 #include "ide/process/subprocess.h"
@@ -145,6 +146,34 @@ bool wsap_pytest_run_case(struct wsap_pytest *run, size_t index, const char *pyt
 {
     return wsap_pytest_path(run, index) && !run->io && !run->items[index].collection &&
            start_worker(run, python, venv, 0, run, index);
+}
+
+bool wsap_pytest_debug_config(const struct wsap_pytest *run, size_t index, const char *python,
+                              struct wsap_dap_config *config)
+{
+    const char *path = wsap_pytest_path(run, index);
+    if (!path || run->io || run->items[index].collection || !python || !*python || !config)
+        return false;
+    /* Use the same exact-ID filter as Run. A pytest CLI target without
+     * brackets can start every parameter if a test changed after discovery. */
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return false;
+    yyjson_mut_val *options = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, options);
+    char *id = run->items[index].id;
+    char *args[] = {(char *)path, "debug", id};
+    bool ok = options && yyjson_mut_obj_add_str(doc, options, "code", WSAP_PYTEST_RUNNER) &&
+              wsap_dap_config_copy(config, &(wsap_dap_config){
+                  .label = id, .adapter = "Debugpy", .cwd = run->root, .program = (char *)path,
+                  .args = args, .arg_count = sizeof(args) / sizeof(*args),
+              });
+    if (ok) {
+        config->options = yyjson_mut_write(doc, 0, NULL);
+        ok = config->options && wsap_debug_resolve(config, python);
+        if (!ok) wsap_dap_config_clear(config);
+    }
+    yyjson_mut_doc_free(doc);
+    return ok;
 }
 
 int wsap_pytest_fd(const struct wsap_pytest *run)

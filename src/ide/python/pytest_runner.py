@@ -7,14 +7,20 @@ import reprlib
 import sys
 import tokenize
 
-# Keep pytest's capture and user output separate from protocol messages.
-_events = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n", buffering=1)
-with open(os.devnull, "w") as _sink:
-    os.dup2(_sink.fileno(), 1)
-    os.dup2(_sink.fileno(), 2)
+_debug = sys.argv[2] == "debug"
+if not _debug:
+    # Keep pytest's capture and user output separate from protocol messages.
+    _events = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n", buffering=1)
+    with open(os.devnull, "w") as _sink:
+        os.dup2(_sink.fileno(), 1)
+        os.dup2(_sink.fileno(), 2)
 
 
 def _send(**fields):
+    if _debug:
+        if fields.get("message"):
+            print(fields["message"], file=sys.stderr)
+        return
     if "message" in fields:
         fields["message"] = fields["message"].replace("\0", "\\0")
     _events.write(json.dumps(fields, separators=(",", ":")) + "\n")
@@ -73,17 +79,13 @@ def _parameters(item):
     return ", ".join(parts).replace("\0", "\\0")
 
 
-class _Reporter:
-    def __init__(self, path, line, ids, discover, single):
+class _Selection:
+    def __init__(self, path, line, ids, single):
         self.path = path
         self.line = line
         self.ids = ids
-        self.discover = discover
         self.single = single
-        self.pending = {}
-        self.metadata = {}
         self.message = ""
-        self.errors = 0
 
     def pytest_configure(self, config):
         self.root = str(config.rootpath)
@@ -93,25 +95,39 @@ class _Reporter:
             config.option.numprocesses = 0
 
     def pytest_collection_finish(self, session):
+        if not self.line and self.ids is None:
+            return
         items = session.items
-        if self.line or self.ids is not None:
-            spans = _enclosing(self.path, self.line) if self.line else []
-            selected, excluded = [], []
-            for item in items:
-                if self.ids is not None:
-                    match = item.nodeid in self.ids
-                else:
-                    match = any(lo <= _line(item) <= hi for lo, hi in spans)
-                (selected if match else excluded).append(item)
-            if self.single and len(selected) != 1:
-                self.message = "The test ID changed or is ambiguous. Discover tests again."
-                excluded.extend(selected)
-                selected = []
-            elif self.ids is not None and len(selected) != len(self.ids):
-                self.message = "Some failed test IDs no longer exist. Discover tests again."
-            if excluded:
-                session.config.hook.pytest_deselected(items=excluded)
-            items[:] = selected
+        spans = _enclosing(self.path, self.line) if self.line else []
+        selected, excluded = [], []
+        for item in items:
+            if self.ids is not None:
+                match = item.nodeid in self.ids
+            else:
+                match = any(lo <= _line(item) <= hi for lo, hi in spans)
+            (selected if match else excluded).append(item)
+        if self.single and len(selected) != 1:
+            self.message = "The test ID changed or is ambiguous. Discover tests again."
+            excluded.extend(selected)
+            selected = []
+        elif self.ids is not None and len(selected) != len(self.ids):
+            self.message = "Some failed test IDs no longer exist. Discover tests again."
+        if excluded:
+            session.config.hook.pytest_deselected(items=excluded)
+        items[:] = selected
+
+
+class _Reporter(_Selection):
+    def __init__(self, path, line, ids, target):
+        super().__init__(path, line, ids, target == "case")
+        self.discover = target == "discover"
+        self.pending = {}
+        self.metadata = {}
+        self.errors = 0
+
+    def pytest_collection_finish(self, session):
+        super().pytest_collection_finish(session)
+        items = session.items
         _send(event="collected", count=len(items))
         for item in items:
             details = {}
@@ -172,21 +188,25 @@ def _run():
         _send(event="error", message=f"Install pytest in the selected interpreter. {exc}")
         return 4
     path, target = sys.argv[1:3]
-    discover = target == "discover"
-    single = target == "case"
-    ids = set(json.load(sys.stdin.buffer)) if single or target == "-1" else None
-    line = 0
-    if discover:
-        line = int(sys.argv[3])
-    elif ids is None:
-        line = int(target)
-    reporter = _Reporter(path, line, ids, discover, single)
     # An explicit directory overrides testpaths in the project's pytest configuration.
     args = ["--color=no", "--tb=short"]
     if path:
         args.append(path)
-    if discover:
+    ids, line = None, 0
+    if _debug:
+        selector = _Selection(path, 0, {sys.argv[3]}, True)
+        result = int(pytest.main([*args, "-s"], plugins=[selector]))
+        if selector.message:
+            print(selector.message, file=sys.stderr)
+        return result
+    if target in ("case", "-1"):
+        ids = set(json.load(sys.stdin.buffer))
+    elif target == "discover":
+        line = int(sys.argv[3])
         args.append("--collect-only")
+    else:
+        line = int(target)
+    reporter = _Reporter(path, line, ids, target)
     result = int(pytest.main(args, plugins=[reporter]))
     message = reporter.message
     if not message and result == 5:

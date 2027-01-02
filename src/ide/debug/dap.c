@@ -1173,7 +1173,10 @@ static bool send_launch(wsap_dap_client *c, session *s)
     /* js-debug starts a package manager as a runtime, because its scripts select the program. */
     bool script = lc->kind == WSAP_DAP_JS && package_manager(lc->program);
     if (script) add_default(doc, args, "runtimeExecutable", yyjson_mut_str(doc, lc->program));
-    else if (*lc->program) yyjson_mut_obj_add_str(doc, args, "program", lc->program);
+    /* Embedded Python launches retain the source path for Save on Rerun.
+     * Debugpy accepts exactly one of code, module, and program. */
+    else if (*lc->program && !(lc->kind == WSAP_DAP_DEBUGPY && yyjson_mut_obj_get(args, "code")))
+        yyjson_mut_obj_add_str(doc, args, "program", lc->program);
     if (lc->cwd) yyjson_mut_obj_add_str(doc, args, "cwd", lc->cwd);
     yyjson_mut_val *arr = yyjson_mut_arr(doc);
     for (size_t i = 0; i < lc->arg_count; i++) yyjson_mut_arr_add_str(doc, arr, lc->args[i]);

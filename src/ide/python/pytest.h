@@ -51,6 +51,14 @@ const char *wsap_pytest_path(const struct wsap_pytest *run, size_t index);
  * worker, a missing case, a collection error, or a launch failure. */
 bool wsap_pytest_run_case(struct wsap_pytest *run, size_t index, const char *python, const char *venv);
 
+struct wsap_dap_config;
+
+/* Builds an owned debugpy launch for one case. Returns false if the selection
+ * is unavailable or allocation fails. Check project trust before launching
+ * and release a successful result with wsap_dap_config_clear(). */
+bool wsap_pytest_debug_config(const struct wsap_pytest *run, size_t index, const char *python,
+                              struct wsap_dap_config *config);
+
 /* Returns the index of a running individual case or SIZE_MAX. */
 size_t wsap_pytest_active_case(const struct wsap_pytest *run);
 

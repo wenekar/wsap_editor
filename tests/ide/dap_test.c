@@ -5,6 +5,7 @@
 
 #include "editor/multicursor.h"
 #include "ide/debug/dap.h"
+#include "ide/python/pytest.h"
 #include "../test_support.h"
 #include "../test_frame.h"
 
@@ -540,6 +541,46 @@ static void real_session(const char *python, const char *root, struct session *s
     fprintf(stderr, "debugpy verified\n");
 }
 
+static void debug_case(const char *python, const char *root, struct session *s)
+{
+    wsap_dap_client *c = s->dap;
+    test_write_string(s->path,
+        "import pytest\n"
+        "@pytest.mark.parametrize('i', [1, 2], ids=['first', \"two :: 'words' [2]\"])\n"
+        "def test_n(i):\n"
+        "    print('selected', i)\n"
+        "    assert i == 2\n"
+        "def test_other(): raise AssertionError('wrong selection')\n");
+    struct wsap_pytest *run = wsap_pytest_discover(root, s->path, python, NULL, 4);
+    wsap_dap_config config;
+    assert(run && run->io && !wsap_pytest_debug_config(run, 1, python, &config));
+    for (int i = 0; run->io; ++i) {
+        assert(i < 8000);
+        wsap_pytest_poll(run);
+        nanosleep(&(struct timespec){0, 1000000L}, NULL);
+    }
+    assert(run->count == 2 && !wsap_pytest_debug_config(run, 2, python, &config));
+    assert(wsap_pytest_debug_config(run, 1, python, &config));
+    assert(config.kind == WSAP_DAP_DEBUGPY && !strcmp(config.adapter, python));
+    assert(!strcmp(config.label, run->items[1].id) && !strcmp(config.cwd, root));
+    wsap_pytest_free(run);
+    assert(wsap_dap_launch(c, &config));
+    wsap_dap_config_clear(&config);
+    WAIT(variable(c, "i", "2"));
+    assert(wsap_dap_get_state(c) == WSAP_DAP_STOPPED);
+    size_t count;
+    const wsap_dap_frame *frames = wsap_dap_frames(c, &count);
+    assert(count && frames[0].line == 4 && !strcmp(frames[0].name, "test_n"));
+    assert(wsap_dap_continue(c));
+    WAIT(wsap_dap_get_state(c) == WSAP_DAP_EXITED);
+    assert(!wsap_dap_exit_code(c) && console_has(c, "1 passed"));
+
+    test_write_string(s->path, "def test_n(): raise RuntimeError('must not run')\n");
+    assert(wsap_dap_rerun(c));
+    WAIT(wsap_dap_get_state(c) == WSAP_DAP_EXITED);
+    assert(wsap_dap_exit_code(c) == 5 && console_has(c, "Discover tests again"));
+}
+
 /* Waits until the adapter process has ended. */
 static void wait_for_end(wsap_dap_client *c)
 {
@@ -820,7 +861,10 @@ int main(int argc, char **argv)
     js_session(self, sub, &s);
     check_stop(self, sub, &s);
     const char *python = getenv("WSAP_TEST_PYTHON");
-    if (python && *python) real_session(python, sub, &s);
+    if (python && *python) {
+        real_session(python, sub, &s);
+        debug_case(python, sub, &s);
+    }
     /* Malformed or non-object options must return NULL without undefined behavior. */
     wsap_dap_config bad_opt = {.label = "bad", .adapter = "CodeLLDB", .options = "{"};
     assert(wsap_dap_config_json(&bad_opt, sub) == NULL);
