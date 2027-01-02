@@ -3,6 +3,7 @@
 
 #include "ide/python/pytest.h"
 #include "ide/config_file.h"
+#include "platform/path.h"
 #include "ide/python/python.h"
 #include "ide/process/subprocess.h"
 #include "pytest_runner.h"
@@ -19,11 +20,11 @@ struct wsap_pytest_io {
     struct wsap_process child;
     struct wsap_capture output;
     char *selection;
-    size_t sent, length, total;
-    bool finished;
+    size_t sent, length, total, index;
+    bool finished, reported;
 };
 
-static char *failed_ids(const struct wsap_pytest *previous, size_t *length)
+static char *selected_ids(const struct wsap_pytest *run, size_t index, size_t *length)
 {
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     if (!doc) return NULL;
@@ -31,10 +32,14 @@ static char *failed_ids(const struct wsap_pytest *previous, size_t *length)
     char *json = NULL;
     if (!ids) goto done;
     yyjson_mut_doc_set_root(doc, ids);
-    for (size_t i = 0; i < previous->count; ++i) {
-        const struct wsap_test_result *row = &previous->items[i];
-        if (row->status == WSAP_TEST_FAILED && !yyjson_mut_arr_add_str(doc, ids, row->id))
-            goto done;
+    if (index != SIZE_MAX) {
+        if (!yyjson_mut_arr_add_str(doc, ids, run->items[index].id)) goto done;
+    } else {
+        for (size_t i = 0; i < run->count; ++i) {
+            const struct wsap_test_result *row = &run->items[i];
+            if (row->status == WSAP_TEST_FAILED && !row->collection &&
+                !yyjson_mut_arr_add_str(doc, ids, row->id)) goto done;
+        }
     }
     json = yyjson_mut_write(doc, 0, length);
 done:
@@ -42,53 +47,104 @@ done:
     return json;
 }
 
-struct wsap_pytest *wsap_pytest_start(const char *root, const char *path, const char *python,
-                                      const char *venv, uint32_t line,
-                                      const struct wsap_pytest *previous)
+const char *wsap_pytest_path(const struct wsap_pytest *run, size_t index)
 {
-    if (!root || !*root || !path || !*path || !python || !*python) return NULL;
-    if (previous && (!previous->failed || previous->io || !previous->root || !previous->path ||
-                     strcmp(previous->root, root) ||
-                     strcmp(previous->path, path))) return NULL;
-    struct wsap_pytest *run = calloc(1, sizeof(*run));
+    if (!run || index >= run->count) return NULL;
+    return run->path ? run->path : run->items[index].path;
+}
+
+size_t wsap_pytest_active_case(const struct wsap_pytest *run)
+{
+    return run && run->io ? run->io->index : SIZE_MAX;
+}
+
+static bool start_worker(struct wsap_pytest *run, const char *python, const char *venv,
+                         uint32_t line, const struct wsap_pytest *selection, size_t index)
+{
+    if (!python || !*python) return false;
     struct wsap_pytest_io *io = calloc(1, sizeof(*io));
     char *env[3] = {0};
-    if (!run || !io) goto fail;
-    run->root = strdup(root);
-    run->path = strdup(path);
-    if (!run->root || !run->path || !wsap_python_environment(venv, env)) goto fail;
-
-    char target[16];
-    snprintf(target, sizeof(target), "%u", previous ? 0u : line);
-    if (previous) {
-        bool collection = false;
-        for (size_t i = 0; i < previous->count; ++i)
-            if (previous->items[i].collection) collection = true;
-        if (!collection) {
-            io->selection = failed_ids(previous, &io->length);
-            if (!io->selection) goto fail;
-            strcpy(target, "-1");
-        }
+    if (!io) return false;
+    io->index = index;
+    char number[16];
+    snprintf(number, sizeof(number), "%u", line);
+    const char *path = index == SIZE_MAX ? run->path : wsap_pytest_path(run, index);
+    const char *target = number;
+    if (selection) {
+        /* Exact IDs can contain quotes. A list of failures can exceed the
+         * Windows command-line limit, so send the selection on stdin. */
+        io->selection = selected_ids(selection, index, &io->length);
+        if (!io->selection) goto fail;
+        target = index == SIZE_MAX ? "-1" : "case";
+    } else if (run->discovery) {
+        target = "discover";
     }
-    /* Pass exact node IDs on stdin. Parameter values can contain quotes and
-     * long rerun lists can exceed the Windows command-line length limit. */
-    const char *args[] = {"-u", "-c", WSAP_PYTEST_RUNNER, path, target};
-    if (!wsap_start_tool(&io->child, (struct wsap_spawn){
-            .cwd = root, .process_group = true, .env = (const char *const *)env,
+    const char *args[] = {"-u", "-c", WSAP_PYTEST_RUNNER, path ? path : "", target, number};
+    if (!wsap_python_environment(venv, env) ||
+        !wsap_start_tool(&io->child, (struct wsap_spawn){
+            .cwd = run->root, .process_group = true, .env = (const char *const *)env,
             .env_count = env[0] ? (env[1] ? 2u : 1u) : 0u, .errors = WSAP_MERGE,
-        }, python, args, sizeof(args) / sizeof(args[0]))) goto fail;
+        }, python, args, run->discovery && !selection ? 6 : 5)) goto fail;
     if (!io->length) wsap_pipe_close(&io->child.in);
     free(env[0]);
     free(env[1]);
     run->io = io;
-    return run;
+    run->message[0] = '\0';
+    run->canceled = false;
+    return true;
 fail:
-    if (io) free(io->selection);
+    free(io->selection);
     free(io);
     free(env[0]);
     free(env[1]);
-    wsap_pytest_free(run);
-    return NULL;
+    return false;
+}
+
+static struct wsap_pytest *start(const char *root, const char *path, const char *python,
+                                 const char *venv, uint32_t line, bool discovery,
+                                 const struct wsap_pytest *selection)
+{
+    if (!root || !*root || (path && !*path) || (!path && line)) return NULL;
+    struct wsap_pytest *run = calloc(1, sizeof(*run));
+    if (!run) return NULL;
+    run->root = strdup(root);
+    run->path = path ? strdup(path) : NULL;
+    run->discovery = discovery;
+    if (!run->root || (path && !run->path) ||
+        !start_worker(run, python, venv, line, selection, SIZE_MAX)) {
+        wsap_pytest_free(run);
+        return NULL;
+    }
+    return run;
+}
+
+struct wsap_pytest *wsap_pytest_start(const char *root, const char *path, const char *python,
+                                      const char *venv, uint32_t line,
+                                      const struct wsap_pytest *previous)
+{
+    if (!previous) return path ? start(root, path, python, venv, line, false, NULL) : NULL;
+    if (!previous->failed || previous->io || !previous->root || !root || strcmp(previous->root, root) ||
+        ((path == NULL) != (previous->path == NULL)) || (path && strcmp(previous->path, path))) return NULL;
+    for (size_t i = 0; i < previous->count; ++i) {
+        if (previous->items[i].collection) {
+            /* A collection error has no runnable ID. Never turn a refresh of
+             * project discovery into an execution of the entire suite. */
+            return start(root, path, python, venv, 0, !path, NULL);
+        }
+    }
+    return start(root, path, python, venv, 0, false, previous);
+}
+
+struct wsap_pytest *wsap_pytest_discover(const char *root, const char *path, const char *python,
+                                         const char *venv, uint32_t line)
+{
+    return start(root, path, python, venv, line, true, NULL);
+}
+
+bool wsap_pytest_run_case(struct wsap_pytest *run, size_t index, const char *python, const char *venv)
+{
+    return wsap_pytest_path(run, index) && !run->io && !run->items[index].collection &&
+           start_worker(run, python, venv, 0, run, index);
 }
 
 int wsap_pytest_fd(const struct wsap_pytest *run)
@@ -113,20 +169,52 @@ static bool finish(struct wsap_pytest *run, const char *message)
     return true;
 }
 
+static void free_case(struct wsap_test_result *row)
+{
+    free(row->id);
+    free(row->message);
+    free(row->params);
+    free(row->path);
+}
+
+static size_t *outcome_counter(struct wsap_pytest *run, enum wsap_test_status status)
+{
+    switch (status) {
+    case WSAP_TEST_PASSED: return &run->passed;
+    case WSAP_TEST_FAILED: return &run->failed;
+    case WSAP_TEST_SKIPPED: return &run->skipped;
+    default: return NULL;
+    }
+}
+
 static bool record_case(struct wsap_pytest *run, yyjson_val *value, bool collection)
 {
     const char *id = wsap_config_string(yyjson_obj_get(value, "id"));
     const char *status = wsap_config_string(yyjson_obj_get(value, "status"));
     const char *message = wsap_config_string(yyjson_obj_get(value, "message"));
+    const char *params = wsap_config_string(yyjson_obj_get(value, "params"));
+    const char *path = wsap_config_string(yyjson_obj_get(value, "path"));
     uint64_t line = yyjson_get_uint(yyjson_obj_get(value, "line"));
-    if (!id || !*id || !status || !message || !line || line > UINT32_MAX || run->count == MAX_CASES)
-        return false;
+    if (!id || !*id || !status || !message || !line || line > UINT32_MAX) return false;
+    size_t index = run->io->index;
+    bool single = index != SIZE_MAX;
     enum wsap_test_status state;
     if (!strcmp(status, "passed")) state = WSAP_TEST_PASSED;
     else if (!strcmp(status, "failed")) state = WSAP_TEST_FAILED;
     else if (!strcmp(status, "skipped")) state = WSAP_TEST_SKIPPED;
+    else if (!strcmp(status, "discovered") && run->discovery && !single) state = WSAP_TEST_DISCOVERED;
     else return false;
-    if (run->count == run->capacity) {
+    if (single) {
+        if (collection) {
+            snprintf(run->message, sizeof(run->message), "Collection failed. %.480s", message);
+            return true;
+        }
+        if (run->io->reported || strcmp(id, run->items[index].id)) return false;
+        path = run->items[index].path;
+    } else if (run->count == MAX_CASES || (!run->path && !wsap_path_absolute(path))) {
+        return false;
+    }
+    if (!single && run->count == run->capacity) {
         size_t cap = run->capacity ? run->capacity * 2 : 16;
         struct wsap_test_result *rows = realloc(run->items, cap * sizeof(*rows));
         if (!rows) return false;
@@ -135,18 +223,25 @@ static bool record_case(struct wsap_pytest *run, yyjson_val *value, bool collect
     }
     struct wsap_test_result row = {
         .id = strdup(id), .message = *message ? strdup(message) : NULL,
+        .params = params ? strdup(params) : NULL, .path = run->path ? NULL : strdup(path),
         .line = (uint32_t)line, .status = state, .collection = collection,
         .ms = yyjson_get_num(yyjson_obj_get(value, "ms")),
     };
-    if (!row.id || (*message && !row.message)) {
-        free(row.id);
-        free(row.message);
+    if (!row.id || (*message && !row.message) || (params && !row.params) || (!run->path && !row.path)) {
+        free_case(&row);
         return false;
     }
-    run->items[run->count++] = row;
-    if (state == WSAP_TEST_FAILED) ++run->failed;
-    else if (state == WSAP_TEST_SKIPPED) ++run->skipped;
-    else ++run->passed;
+    if (single) {
+        size_t *old = outcome_counter(run, run->items[index].status);
+        if (old) --*old;
+        free_case(&run->items[index]);
+        run->io->reported = true;
+    } else {
+        index = run->count++;
+    }
+    run->items[index] = row;
+    size_t *counter = outcome_counter(run, state);
+    if (counter) ++*counter;
     return true;
 }
 
@@ -161,12 +256,12 @@ static bool report_event(struct wsap_pytest *run, const char *line, size_t lengt
     if (kind && !strcmp(kind, "collected")) {
         yyjson_val *count = yyjson_obj_get(value, "count");
         if (yyjson_is_uint(count) && yyjson_get_uint(count) <= MAX_CASES) {
-            run->total = (size_t)yyjson_get_uint(count);
-            ok = true;
+            if (run->io->index == SIZE_MAX) run->total = (size_t)yyjson_get_uint(count);
+            ok = run->io->index == SIZE_MAX || yyjson_get_uint(count) <= 1;
         }
     } else if (kind && (!strcmp(kind, "finished") || !strcmp(kind, "error"))) {
         const char *message = wsap_config_string(yyjson_obj_get(value, "message"));
-        if (message) snprintf(run->message, sizeof(run->message), "%s", message);
+        if (message && *message) snprintf(run->message, sizeof(run->message), "%s", message);
         run->io->finished = true;
         ok = true;
     } else if (kind && (!strcmp(kind, "test") || !strcmp(kind, "collection"))) {
@@ -213,6 +308,8 @@ bool wsap_pytest_poll(struct wsap_pytest *run)
         if (buf->size > MAX_EVENT) return finish(run, "Test result exceeded 256 KiB");
     }
     if (io->child.out != WSAP_NO_PIPE || !wsap_process_wait(&io->child, 0)) return changed;
+    if (io->index != SIZE_MAX && !io->reported && !run->message[0])
+        return finish(run, "pytest stopped before reporting the selected case");
     if (!io->finished || buf->size || io->child.signal_number ||
         (io->child.code != 0 && !run->failed && !run->message[0]))
         return finish(run, "pytest stopped before reporting all results");
@@ -231,10 +328,7 @@ void wsap_pytest_free(struct wsap_pytest *run)
 {
     if (!run) return;
     wsap_pytest_cancel(run);
-    for (size_t i = 0; i < run->count; ++i) {
-        free(run->items[i].id);
-        free(run->items[i].message);
-    }
+    for (size_t i = 0; i < run->count; ++i) free_case(&run->items[i]);
     free(run->items);
     free(run->path);
     free(run->root);

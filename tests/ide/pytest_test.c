@@ -24,9 +24,29 @@ static void pump(struct wsap_pytest *run)
 
 static int worker(int argc, char **argv)
 {
-    assert(argc == 6 && !strcmp(argv[2], "-c") && strstr(argv[3], "pytest.main"));
+    assert((argc == 6 || argc == 7) && !strcmp(argv[2], "-c") && strstr(argv[3], "pytest.main"));
     assert(strstr(argv[4], "test file.py"));
     const char *line = argv[5];
+    if (!strcmp(line, "discover")) {
+        assert(argc == 7 && !strcmp(argv[6], "2"));
+        puts("{\"event\":\"collected\",\"count\":2}");
+        puts("{\"event\":\"test\",\"id\":\"test_file.py::test_n[one]\",\"status\":\"discovered\","
+             "\"line\":1,\"params\":\"n=1\",\"message\":\"\"}");
+        puts("{\"event\":\"test\",\"id\":\"test_file.py::test_n[two]\",\"status\":\"discovered\","
+             "\"line\":1,\"params\":\"n=2\",\"message\":\"\"}");
+        puts("{\"event\":\"finished\",\"message\":\"\"}");
+        return 0;
+    }
+    assert(argc == 6);
+    if (!strcmp(line, "case")) {
+        char data[128];
+        assert(fgets(data, sizeof(data), stdin) && !strcmp(data, "[\"test_file.py::test_n[two]\"]"));
+        puts("{\"event\":\"collected\",\"count\":1}");
+        puts("{\"event\":\"test\",\"id\":\"test_file.py::test_n[two]\",\"status\":\"passed\","
+             "\"line\":1,\"params\":\"n=2\",\"message\":\"\"}");
+        puts("{\"event\":\"finished\",\"message\":\"\"}");
+        return 0;
+    }
     if (!strcmp(line, "1")) {
         puts("not a worker event");
         return 1;
@@ -71,6 +91,90 @@ static int worker(int argc, char **argv)
     }
     puts("{\"event\":\"finished\",\"message\":\"\"}");
     return 0;
+}
+
+static void discovery_tests(const char *root, const char *python)
+{
+    char config[PATH_MAX], suite[PATH_MAX], path[PATH_MAX], marker[PATH_MAX], ignored[PATH_MAX];
+    test_path_join(config, sizeof(config), root, "pytest.ini");
+    test_path_join(suite, sizeof(suite), root, "test cases");
+    test_mkdir_p(suite);
+    test_path_join(path, sizeof(path), suite, "test_cart.py");
+    test_path_join(marker, sizeof(marker), root, "executed");
+    test_path_join(ignored, sizeof(ignored), root, "test_ignored.py");
+    test_write_string(config, "[pytest]\ntestpaths = \"test cases\"\n");
+    test_write_string(ignored, "raise RuntimeError('ignored by testpaths')\n");
+    test_write_string(path,
+        "from pathlib import Path\n"
+        "import pytest\n"
+        "class TestCart:\n"
+        "    @pytest.mark.parametrize('currency,scale', [\n"
+        "        pytest.param('EUR', 100, id='euros'),\n"
+        "        pytest.param('JPY', 1, id=\"yen :: 'case' [2]\"),\n"
+        "    ])\n"
+        "    def test_prices(self, currency, scale):\n"
+        "        with Path('executed').open('a') as log:\n"
+        "            print(currency, scale, file=log)\n"
+        "        assert scale == 1\n"
+        "def test_unrelated(): raise RuntimeError('wrong test')\n");
+    assert(!wsap_pytest_discover(root, NULL, python, NULL, 1));
+    struct wsap_pytest *run = wsap_pytest_discover(root, NULL, python, NULL, 0);
+    pump(run);
+    assert(run->discovery && !run->path && !run->message[0]);
+    assert(run->count == 3 && run->total == 3 && !run->passed && !run->failed && !run->skipped);
+    assert(run->items[0].status == WSAP_TEST_DISCOVERED && run->items[0].line == 4);
+    assert(!strcmp(wsap_pytest_path(run, 1), path) && !wsap_pytest_path(run, 3));
+    assert(strstr(run->items[1].id, "TestCart::test_prices[yen :: 'case' [2]]"));
+    assert(!strcmp(run->items[1].params, "currency='JPY', scale=1") && !run->items[2].params);
+    assert(access(marker, F_OK) != 0);
+    assert(!wsap_pytest_run_case(run, 3, python, NULL));
+    assert(wsap_pytest_run_case(run, 1, python, NULL));
+    assert(wsap_pytest_active_case(run) == 1 && !wsap_pytest_run_case(run, 0, python, NULL));
+    pump(run);
+    assert(wsap_pytest_active_case(run) == SIZE_MAX && !run->message[0]);
+    assert(run->count == 3 && run->total == 3 && run->passed == 1 && !run->failed);
+    assert(run->items[0].status == WSAP_TEST_DISCOVERED && run->items[1].status == WSAP_TEST_PASSED);
+    assert(!strcmp(wsap_pytest_path(run, 1), path));
+    FILE *log = fopen(marker, "r");
+    char data[128];
+    assert(log && fgets(data, sizeof(data), log) && !strcmp(data, "JPY 1\n") && fgetc(log) == EOF);
+    fclose(log);
+    assert(wsap_pytest_run_case(run, 0, python, NULL));
+    pump(run);
+    assert(run->failed == 1 && run->passed == 1 && run->items[0].line == 11);
+    struct wsap_pytest *failed = wsap_pytest_start(root, NULL, python, NULL, 0, run);
+    pump(failed);
+    assert(failed->failed == 1 && failed->count == 1 && strstr(failed->items[0].id, "[euros]"));
+    assert(!strcmp(wsap_pytest_path(failed, 0), path));
+    wsap_pytest_free(failed);
+    assert(remove(marker) == 0);
+
+    struct wsap_pytest *cursor = wsap_pytest_discover(root, path, python, NULL, 5);
+    pump(cursor);
+    assert(cursor->count == 2 && !strcmp(cursor->items[1].id, run->items[1].id));
+    wsap_pytest_free(cursor);
+    assert(access(marker, F_OK) != 0);
+    test_write_string(path,
+        "from pathlib import Path\n"
+        "class TestCart:\n"
+        "    def test_prices(self): Path('executed').touch()\n");
+    assert(wsap_pytest_run_case(run, 1, python, NULL));
+    pump(run);
+    assert(strstr(run->message, "Discover") && access(marker, F_OK) != 0);
+    assert(run->passed == 1 && run->failed == 1 && run->count == 3);
+    wsap_pytest_free(run);
+
+    test_write_string(path, "# changed\ndef invalid(\n");
+    run = wsap_pytest_discover(root, NULL, python, NULL, 0);
+    pump(run);
+    assert(run->count == 1 && run->items[0].collection && run->items[0].line == 2);
+    assert(!strcmp(wsap_pytest_path(run, 0), path) && !wsap_pytest_run_case(run, 0, python, NULL));
+    test_write_string(path, "def test_fixed(): open('executed', 'w').close()\n");
+    failed = wsap_pytest_start(root, NULL, python, NULL, 0, run);
+    wsap_pytest_free(run);
+    pump(failed);
+    assert(failed->discovery && failed->count == 1 && !failed->failed && access(marker, F_OK) != 0);
+    wsap_pytest_free(failed);
 }
 
 static void real_tests(const char *root, const char *python)
@@ -162,8 +266,22 @@ int main(int argc, char **argv)
     pump(rerun);
     assert(rerun->failed == 4096);
     wsap_pytest_free(rerun);
+    run = wsap_pytest_discover(root, path, self, NULL, 2);
+    pump(run);
+    assert(run->discovery && run->count == 2 && !run->passed);
+    assert(!strcmp(run->items[1].params, "n=2") && !strcmp(wsap_pytest_path(run, 0), path));
+    for (int i = 0; i < 2; ++i) {
+        assert(wsap_pytest_run_case(run, 1, self, NULL));
+        pump(run);
+        assert(!run->message[0] && run->passed == 1 && run->count == 2 && run->total == 2);
+        assert(run->items[0].status == WSAP_TEST_DISCOVERED && run->items[1].status == WSAP_TEST_PASSED);
+    }
+    wsap_pytest_free(run);
     const char *python = getenv("WSAP_TEST_PYTHON");
-    if (python && *python) real_tests(root, python);
+    if (python && *python) {
+        real_tests(root, python);
+        discovery_tests(root, python);
+    }
     test_temp_dir_remove(root);
     return 0;
 }

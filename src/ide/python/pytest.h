@@ -5,13 +5,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* One outcome after setup, the test body, and teardown. */
-enum wsap_test_status { WSAP_TEST_PASSED, WSAP_TEST_FAILED, WSAP_TEST_SKIPPED };
+/* A collected case or its outcome after setup, the test body, and teardown. */
+enum wsap_test_status { WSAP_TEST_PASSED, WSAP_TEST_FAILED, WSAP_TEST_SKIPPED, WSAP_TEST_DISCOVERED };
 
 /* One owned pytest node ID and its one-based source line. Collection
  * failures refer to the file and require a fresh run of that file. */
 struct wsap_test_result {
-    char *id, *message;
+    char *id, *message, *params;
+    char *path; /* Owned file path for project results. File results use the run's path. */
     uint32_t line;
     enum wsap_test_status status;
     double ms;
@@ -20,20 +21,38 @@ struct wsap_test_result {
 
 /* Results survive process exit. A non-NULL io means the worker is active. */
 struct wsap_pytest {
-    char *root, *path;
+    char *root, *path; /* A NULL path selects the project's configured test paths. */
     struct wsap_test_result *items;
     size_t count, capacity, total, passed, failed, skipped;
-    bool canceled;
+    bool canceled, discovery;
     char message[512];
     struct wsap_pytest_io *io;
 };
 
 /* Starts pytest in a trusted project with the specified interpreter. A positive
  * line selects the enclosing test. Zero runs the file. Pass previous to rerun
- * its failed cases. Borrows all arguments and returns NULL on launch failure. */
+ * its failed cases with the original root and path. A NULL path requires
+ * previous project results. Returns an owned run or NULL on launch failure. */
 struct wsap_pytest *wsap_pytest_start(const char *root, const char *path, const char *python,
                                       const char *venv, uint32_t line,
                                       const struct wsap_pytest *previous);
+
+/* Collects cases without running test bodies in a trusted project. Pass NULL
+ * for path to use pytest's project configuration, or a file and an optional
+ * one-based cursor line. Returns an owned run or NULL on launch failure. */
+struct wsap_pytest *wsap_pytest_discover(const char *root, const char *path, const char *python,
+                                         const char *venv, uint32_t line);
+
+/* Returns the borrowed source path for index or NULL for an invalid row. */
+const char *wsap_pytest_path(const struct wsap_pytest *run, size_t index);
+
+/* Runs one case in the trusted project. Preserves the other results and the
+ * previous outcome until pytest reports a new one. Returns false for a busy
+ * worker, a missing case, a collection error, or a launch failure. */
+bool wsap_pytest_run_case(struct wsap_pytest *run, size_t index, const char *python, const char *venv);
+
+/* Returns the index of a running individual case or SIZE_MAX. */
+size_t wsap_pytest_active_case(const struct wsap_pytest *run);
 
 /* Returns the worker output descriptor or -1 when no stream is open. */
 int wsap_pytest_fd(const struct wsap_pytest *run);

@@ -1,8 +1,9 @@
-"""Report one file's pytest outcomes to the editor over a private output stream."""
+"""Collect pytest cases or report outcomes to the editor."""
 
 import ast
 import json
 import os
+import reprlib
 import sys
 import tokenize
 
@@ -54,49 +55,92 @@ def _line(report):
     return location[1] + 1 if location and location[1] is not None else 1
 
 
+def _parameters(item):
+    """Show the inputs even when a test supplies descriptive IDs."""
+    params = getattr(getattr(item, "callspec", None), "params", None)
+    if not params:
+        return ""
+    parts = []
+    for name, value in params.items():
+        if len(parts) == 16:
+            parts.append("...")
+            break
+        try:
+            text = reprlib.repr(value)
+        except Exception:
+            text = "<unavailable>"
+        parts.append(f"{name}={text}"[:160])
+    return ", ".join(parts).replace("\0", "\\0")
+
+
 class _Reporter:
-    def __init__(self, path, line, failures):
+    def __init__(self, path, line, ids, discover, single):
         self.path = path
         self.line = line
-        self.failures = failures
+        self.ids = ids
+        self.discover = discover
+        self.single = single
         self.pending = {}
+        self.metadata = {}
         self.message = ""
         self.errors = 0
 
-    def pytest_collection_modifyitems(self, config, items):
-        if not self.line:
-            return
-        spans = _enclosing(self.path, self.line) if self.line > 0 else []
-        selected, excluded = [], []
-        for item in items:
-            if self.line < 0:
-                match = item.nodeid in self.failures
-            else:
-                match = any(lo <= _line(item) <= hi for lo, hi in spans)
-            (selected if match else excluded).append(item)
-        if self.line < 0 and len(selected) != len(self.failures):
-            self.message = "Some failed test IDs no longer exist. Run the file again."
-        if excluded:
-            config.hook.pytest_deselected(items=excluded)
-            items[:] = selected
+    def pytest_configure(self, config):
+        self.root = str(config.rootpath)
+        # An xdist worker would collect its own unfiltered list without this plugin.
+        if (self.line or self.ids is not None) and hasattr(config.option, "dist"):
+            config.option.dist = "no"
+            config.option.numprocesses = 0
 
     def pytest_collection_finish(self, session):
-        _send(event="collected", count=len(session.items))
+        items = session.items
+        if self.line or self.ids is not None:
+            spans = _enclosing(self.path, self.line) if self.line else []
+            selected, excluded = [], []
+            for item in items:
+                if self.ids is not None:
+                    match = item.nodeid in self.ids
+                else:
+                    match = any(lo <= _line(item) <= hi for lo, hi in spans)
+                (selected if match else excluded).append(item)
+            if self.single and len(selected) != 1:
+                self.message = "The test ID changed or is ambiguous. Discover tests again."
+                excluded.extend(selected)
+                selected = []
+            elif self.ids is not None and len(selected) != len(self.ids):
+                self.message = "Some failed test IDs no longer exist. Discover tests again."
+            if excluded:
+                session.config.hook.pytest_deselected(items=excluded)
+            items[:] = selected
+        _send(event="collected", count=len(items))
+        for item in items:
+            details = {}
+            if not self.path:
+                details["path"] = item.path.as_posix()
+            params = _parameters(item)
+            if params:
+                details["params"] = params
+            if self.discover:
+                _send(event="test", id=item.nodeid, line=_line(item), status="discovered",
+                      message="", **details)
+            elif details:
+                self.metadata[item.nodeid] = details
 
     def pytest_collectreport(self, report):
         if report.failed:
             self.errors += 1
+            path = self.path or os.path.join(self.root, str(report.fspath))
             message, lineno = _reason(report), 1
             try:
-                with tokenize.open(self.path) as source:
-                    ast.parse(source.read(), filename=self.path)
+                with tokenize.open(path) as source:
+                    ast.parse(source.read(), filename=path)
             except SyntaxError as exc:
                 lineno = exc.lineno or 1
-                message = f"{os.path.basename(self.path)}:{lineno}  {exc.msg}"
+                message = f"{os.path.basename(path)}:{lineno}  {exc.msg}"
             except (OSError, UnicodeError):
                 pass
-            _send(event="collection", id=report.nodeid or os.path.basename(self.path),
-                  line=lineno, status="failed", message=message, ms=0)
+            _send(event="collection", id=report.nodeid or os.path.basename(path),
+                  path=path.replace(os.sep, "/"), line=lineno, status="failed", message=message, ms=0)
 
     def pytest_runtest_logreport(self, report):
         case = self.pending.setdefault(report.nodeid, {
@@ -107,14 +151,15 @@ class _Reporter:
         if report.failed:
             crash = getattr(report.longrepr, "reprcrash", None)
             path = getattr(crash, "path", None)
-            if path and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(self.path)):
+            source = self.path or self.metadata.get(report.nodeid, {}).get("path")
+            if path and source and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(source)):
                 case["line"] = max(1, crash.lineno)
         if report.failed or (report.skipped and case["status"] != "failed"):
             case["status"] = "failed" if report.failed else "skipped"
             case["message"] = _reason(report)
         if report.when == "teardown":
             self.pending.pop(report.nodeid)
-            _send(event="test", **case)
+            _send(event="test", **case, **self.metadata.pop(report.nodeid, {}))
 
     def pytest_internalerror(self, excrepr):
         self.message = str(excrepr)[-2048:]
@@ -126,11 +171,23 @@ def _run():
     except ImportError as exc:
         _send(event="error", message=f"Install pytest in the selected interpreter. {exc}")
         return 4
-    path = sys.argv[1]
-    line = int(sys.argv[2])
-    failures = set(json.load(sys.stdin.buffer)) if line < 0 else set()
-    reporter = _Reporter(path, line, failures)
-    result = int(pytest.main([path, "--color=no", "--tb=short"], plugins=[reporter]))
+    path, target = sys.argv[1:3]
+    discover = target == "discover"
+    single = target == "case"
+    ids = set(json.load(sys.stdin.buffer)) if single or target == "-1" else None
+    line = 0
+    if discover:
+        line = int(sys.argv[3])
+    elif ids is None:
+        line = int(target)
+    reporter = _Reporter(path, line, ids, discover, single)
+    # An explicit directory overrides testpaths in the project's pytest configuration.
+    args = ["--color=no", "--tb=short"]
+    if path:
+        args.append(path)
+    if discover:
+        args.append("--collect-only")
+    result = int(pytest.main(args, plugins=[reporter]))
     message = reporter.message
     if not message and result == 5:
         message = "No test at the cursor" if line > 0 else "No tests collected"
