@@ -202,15 +202,43 @@ Press `F9` to toggle a breakpoint before launch, or `Shift+F9` to add a log mess
 
 ### Run pytest from the editor
 
-Install [pytest](https://docs.pytest.org/en/stable/how-to/usage.html) in the project interpreter and click the Run Tests button beside the breadcrumbs to run the current file. Each run saves the file first, groups test methods by class in the Tests panel, and highlights the first failure. Select any result to jump to its source, or click Copy to copy a failure or skip message.
+Install [pytest](https://docs.pytest.org/en/stable/how-to/usage.html) in the selected Python environment. Add [debugpy](https://github.com/microsoft/debugpy) to use breakpoints.
 
-| Command | Scope |
+Press `F1` and choose "Python: Show Tests". The first time you open the Tests panel in a trusted project, pytest collects cases from disk using the project's settings, including `testpaths`. For a standalone Python file, collection covers that file. Pytest imports test modules and plugins without running the test functions. In an untrusted folder, choose "Discover Tests" to review the trust prompt first.
+
+To debug a parameterized test, set a breakpoint in the test body. Place the cursor on the function or its decorator and choose "Python: Debug Test at Cursor". A single case starts immediately. If pytest finds several cases, the panel lists each combination with its pytest ID and parameter values.
+
+```python
+import pytest
+
+
+@pytest.mark.parametrize("currency,scale", [
+    pytest.param("EUR", 100, id="euros"),
+    pytest.param("JPY", 1, id="yen"),
+])
+def test_scale(currency, scale):
+    assert scale == {"EUR": 100, "JPY": 1}[currency]
+```
+
+Type `currency=JPY scale=1` in the filter and press `Shift+Enter` to debug just the yen case. You can also search for part of a file name, test name, ID, or parameter value. Each `name=value` term matches a complete displayed value, so `scale=1` excludes `scale=100`. Use quotes for spaces, as in `city="New York"`. The filter ignores ASCII case.
+
+| In the test filter | Action |
 |---|---|
-| "Python → Run Tests in File" | All tests collected from the active file |
-| "Python → Run Test at Cursor" | The test function or method at the cursor, including decorators and parameterized cases |
-| "Python → Rerun Failed Tests" | Failed tests from the last run, or the full file after a collection error (targets the original project even after switching tabs) |
-| "Python → Stop Tests" | Stop the running test process while keeping results collected so far |
-| "Python → Show Tests" | Open the Tests panel without starting a run |
+| `Up` or `Down` | Select a matching case and inspect its inputs or failure |
+| `Enter` | Open the selected case at its source line |
+| `Ctrl+Enter` (`Cmd+Enter` on macOS) or the play button | Run the selected case and keep the other results |
+| `Shift+Enter` or the bug button | Debug the selected case and show its output in the Console panel |
+| `Escape` | Clear the filter |
+
+Run and Debug save the selected case's source file first. If the ID is missing or ambiguous, or the displayed inputs changed, the editor asks you to discover tests again. The panel abbreviates long values and shows type names for custom objects. For parameterized fixtures, the preview shows the input to the fixture. Inspect the debugger's variables to see the value the fixture returned.
+
+| Command | Action |
+|---|---|
+| "Python: Discover Tests" | Refresh the list from saved files in the active project or standalone file |
+| "Python: Run Tests in File" | Run all tests in the active file. The flask button beside the breadcrumbs does the same. |
+| "Python: Run Test at Cursor" | Run every case of the function or method at the cursor |
+| "Python: Rerun Failed Tests" | Retry failures in their original project. After a collection error, repeat project discovery or rerun the original file. |
+| "Python: Stop Tests" | Stop collection or a test run and keep the results received so far |
 
 ### Python console
 

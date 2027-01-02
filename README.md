@@ -39,6 +39,7 @@ build/src/app/wsap_editor --dir .
 - [Documentation index](docs/README.md)
 - [Build and run](docs/build.md)
 - [Local workflows](docs/workflows.md)
+- [Find, run, and debug individual pytest cases](docs/workflows.md#run-pytest-from-the-editor)
 - [Record and inspect frame timings](docs/workflows.md#record-and-inspect-frame-timings)
 - [Vim navigation and Zed shortcuts](docs/vim-and-shortcuts.md)
 - [Language servers](docs/language-servers.md)
