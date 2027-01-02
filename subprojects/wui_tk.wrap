@@ -1,6 +1,6 @@
 [wrap-git]
 url = https://github.com/wenekar/wui_tk.git
-revision = 2c10babbd449698d7373e95e395c0c83a1f80f0d
+revision = da5e795c062d0191038fd68ca33edf963e8ff112
 depth = 1
 
 [provide]

@@ -8718,7 +8718,7 @@ static void add_settings_rasterization(settings_view *view)
             shown[count++] = styles[i];
     }
 #ifdef __APPLE__
-    const char *description = "Align letter strokes to whole pixels on displays without Retina scaling";
+    const char *description = "Align strokes to pixels on non-Retina displays";
 #else
     const char *description = "Align letter strokes to the pixel grid";
 #endif

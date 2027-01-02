@@ -344,10 +344,12 @@ In `settings.json`, numeric sizes keep their original meaning in logical pixels.
 
 | Style | Linux and Windows | macOS |
 |---|---|---|
-| Auto | Follows Fontconfig on Linux and acts as Slight on Windows. Small Noto Sans and Noto Sans Mono text always gets light vertical hinting | Aligns strokes to whole pixels on displays without Retina scaling |
+| Auto | Follows Fontconfig on Linux and acts as Slight on Windows. Small Noto Sans and Noto Sans Mono text always gets light vertical hinting | Acts as Slight |
 | None | Keeps the original outlines | Keeps the original outlines |
-| Slight | Aligns strokes vertically only | Acts as Auto |
-| Full | Applies the hinting instructions in the font | Acts as Auto |
+| Slight | Aligns strokes vertically only | Aligns strokes vertically only |
+| Full | Applies the hinting instructions in the font | Aligns strokes vertically and horizontally, which looks sharper |
+
+On macOS, hinting applies only to displays without Retina scaling.
 
 "Font Antialiasing" smooths the edges of the same text. A change also takes effect immediately.
 
