@@ -196,6 +196,13 @@ static void *app_acquire_device(void *ud)
     return &render->gpu_handles;
 }
 
+/* The next app_acquire_device() call creates a new GPU context. */
+static void app_release_device(void *ud)
+{
+    wsap_window_render *render = ud;
+    wui_tk_renderer_drop_gpu(render->renderer);
+}
+
 static bool parse_u32_decimal(const char *s, char **out_end, uint32_t *out)
 {
     errno = 0;
@@ -433,6 +440,7 @@ static wui_tk_yasl_window *open_window(wsap_ide *ide, wui_tk_yasl_open_spec *spe
         .disable_gpu = ctx->cpu_mode,
     });
     spec->acquire_device = ctx->cpu_mode ? NULL : app_acquire_device;
+    spec->release_device = ctx->cpu_mode ? NULL : app_release_device;
     spec->device_ud = render;
     spec->compose = compose_frame;
     spec->compose_ud = render;
