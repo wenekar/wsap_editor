@@ -10,6 +10,14 @@
 
 struct yyjson_val;
 
+/* Persistent choice for users who follow the Linux desktop palette. */
+#define WSAP_DESKTOP_THEME "Desktop"
+#ifdef __linux__
+#define WSAP_DEFAULT_THEME WSAP_DESKTOP_THEME
+#else
+#define WSAP_DEFAULT_THEME "One Dark"
+#endif
+
 /* Logical pixels, before display scaling. */
 #define WSAP_DEFAULT_UI_FONT_SIZE 16
 #define WSAP_DEFAULT_BUFFER_FONT_SIZE 15

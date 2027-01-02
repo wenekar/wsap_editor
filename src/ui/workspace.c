@@ -712,6 +712,57 @@ static wsap_keymap *load_keymap(const char *path)
     return NULL;
 }
 
+static void stop_desktop_watch(wsap_ide *ide)
+{
+    if (ide->desktop_watch) {
+        wui_tk_fs_watch_remove(ide->desktop_watch);
+        ide->desktop_watch = NULL;
+    }
+}
+
+static void refresh_theme(wsap_ide *ide, bool reload_icons);
+
+#ifdef __linux__
+static bool read_desktop_colors(wsap_ide *ide)
+{
+    wui_tk_desktop_theme desktop;
+    wui_tk_status status = wui_tk_desktop_theme_load(&desktop);
+    if (status == WUI_TK_OK) {
+        wsap_theme_from_desktop(&desktop, &ide->desktop_theme);
+    } else if (status == WUI_TK_ERR_NOT_FOUND || ide->theme != &ide->desktop_theme) {
+        ide->desktop_theme = *wsap_theme_find("One Dark");
+        ide->desktop_theme.name = WSAP_DESKTOP_THEME;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static void desktop_changed(void *context, const char *path, unsigned events)
+{
+    (void)path;
+    (void)events;
+    wsap_ide *ide = context;
+    if (ide->theme == &ide->desktop_theme && read_desktop_colors(ide))
+        refresh_theme(ide, ide->settings.dark_mode != ide->theme->dark);
+}
+#endif
+
+static const wsap_theme *resolve_theme(wsap_ide *ide, const char *name)
+{
+#ifdef __linux__
+    if (name && !strcasecmp(name, WSAP_DESKTOP_THEME)) {
+        if (ide->loop && !ide->desktop_watch) {
+            ide->desktop_watch = wui_tk_yasl_watch_desktop_theme(ide->loop, desktop_changed, ide);
+        }
+        read_desktop_colors(ide);
+        return &ide->desktop_theme;
+    }
+#endif
+    stop_desktop_watch(ide);
+    return wsap_theme_resolve(ide->installed_themes, name);
+}
+
 bool wsap_ide_init(wsap_ide *ide, bool headless)
 {
     if (!ide) return false;
@@ -728,7 +779,7 @@ bool wsap_ide_init(wsap_ide *ide, bool headless)
         ide->settings_file.invalid = !wsap_settings_load_file(&ide->settings, ide->settings_file.path);
     ide->show_fps = ide->settings.show_fps_overlay;
     ide->installed_themes = wsap_theme_library_load();
-    ide->theme = wsap_theme_resolve(ide->installed_themes, ide->settings.theme_name);
+    ide->theme = resolve_theme(ide, ide->settings.theme_name);
     ide->settings.dark_mode = ide->theme->dark;
     ide->keymap_file.path = wsap_settings_keymap_path();
     if (editor_file_state_get(ide->keymap_file.path, &ide->keymap_file.disk)) {
@@ -822,6 +873,7 @@ static void destroy_dock_terminal(wsap_ide *ide, wsap_dock_terminal *dt)
 void wsap_ide_destroy(wsap_ide *ide)
 {
     if (!ide) return;
+    stop_desktop_watch(ide);
     wsap_recording_join(ide);
     /* Pending callbacks can run while the language servers shut down. */
     fmt_save_clear_pending(ide);
@@ -8117,12 +8169,22 @@ void wsap_ide_refresh_style(wsap_ide *ide)
 void wsap_ide_apply_theme(wsap_ide *ide, const char *theme_name)
 {
     if (!ide) return;
-    ide->theme = wsap_theme_resolve(ide->installed_themes, theme_name);
-    free(ide->settings.theme_name);
-    ide->settings.theme_name = strdup(ide->theme->key ? ide->theme->key : ide->theme->name);
-    ide->settings.dark_mode = ide->theme->dark;
+    ide->theme = resolve_theme(ide, theme_name);
+    const char *key = ide->theme->key ? ide->theme->key : ide->theme->name;
+    if (!ide->settings.theme_name || strcmp(ide->settings.theme_name, key)) {
+        char *copy = strdup(key);
+        if (copy) {
+            free(ide->settings.theme_name);
+            ide->settings.theme_name = copy;
+        }
+    }
+    refresh_theme(ide, true);
+}
 
-    if (ide->icon_pack || ide->settings.icon_pack) {
+static void refresh_theme(wsap_ide *ide, bool reload_icons)
+{
+    ide->settings.dark_mode = ide->theme->dark;
+    if (reload_icons && (ide->icon_pack || ide->settings.icon_pack)) {
         wsap_icon_pack *next = ide->settings.icon_pack ?
             wsap_icon_pack_load(ide->settings.icon_pack, ide->settings.dark_mode) : NULL;
         wsap_icon_cache_set_pack(ide->icon_cache, next);

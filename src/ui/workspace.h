@@ -433,6 +433,8 @@ typedef struct wsap_ide {
     bool show_inspector;
 
     const wsap_theme *theme;
+    wsap_theme desktop_theme;
+    struct wui_tk_fs_watch *desktop_watch;
     struct wsap_theme_entry *installed_themes;
     wsap_icon_cache *icon_cache;
     wsap_icon_pack *icon_pack;
@@ -828,7 +830,7 @@ void wsap_ide_rebuild_panes(wsap_ide *ide);
 /* Reveals selected tabs after a pane or tab changes size. Call after layout
  * on the main surface. Unchanged tab strips retain the user's scroll offset. */
 void wsap_ide_sync_tab_bars(wsap_ide *ide);
-/* Applies an installed or built-in theme to every window and open tab.
+/* Applies a desktop, installed or built-in theme to every window and open tab.
  * Falls back to One Dark when theme_name is unknown. */
 void wsap_ide_apply_theme(wsap_ide *ide, const char *theme_name);
 /* Rebuilds the style sheet for the current theme and font settings. */

@@ -3071,6 +3071,11 @@ static void populate_picker(wsap_ide *ide, wsap_modal_kind kind)
 
     case WSAP_MODAL_THEMES: {
         snprintf(ide->modal_title, sizeof(ide->modal_title), "Themes");
+#ifdef __linux__
+        picker_push(&items, &count, &cap, "Follow Desktop",
+                    ide->theme == &ide->desktop_theme ? "active · system colors" : "system colors",
+                    WSAP_DESKTOP_THEME, (int)count);
+#endif
         size_t nt = wsap_theme_count();
         for (size_t i = 0u; i < nt; i++) {
             const wsap_theme *t = wsap_theme_at(i);
@@ -3078,7 +3083,7 @@ static void populate_picker(wsap_ide *ide, wsap_modal_kind kind)
             const char *detail = (ide->theme == t)
                 ? (t->dark ? "active · dark" : "active · light")
                 : (t->dark ? "dark" : "light");
-            picker_push(&items, &count, &cap, t->name, detail, t->name, (int)i);
+            picker_push(&items, &count, &cap, t->name, detail, t->name, (int)count);
         }
         picker_push(&items, &count, &cap, THEME_SEARCH_LABEL, "Zed and Open VSX (VS Code)",
                     THEME_SEARCH_COMMAND, (int)count);

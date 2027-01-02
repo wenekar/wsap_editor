@@ -7,6 +7,7 @@
 
 #include <wui_tk/color.h>
 #include <wui_tk/css.h>
+#include <wui_tk/desktop.h>
 #include <wsap_vtcore/wsap_vtcore.h>
 
 /* Color palette and syntax token table defining one IDE visual theme. */
@@ -61,6 +62,10 @@ const wsap_theme *wsap_theme_at(size_t index);
 
 /* Finds a built-in theme by case-insensitive name, falling back to One Dark. */
 const wsap_theme *wsap_theme_find(const char *name);
+
+/* Builds an editor theme from the supplied desktop palette. Requires both
+ * arguments. The result contains only values and static string pointers. */
+void wsap_theme_from_desktop(const wui_tk_desktop_theme *desktop, wsap_theme *out);
 
 /* Returns the matching light or dark counterpart theme for ToggleMode. */
 const wsap_theme *wsap_theme_toggle_mode(const wsap_theme *current);

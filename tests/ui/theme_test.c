@@ -4,6 +4,10 @@
 #endif
 
 #include "ui/modals.h"
+#ifdef __linux__
+#include <wui_tk/desktop.h>
+#include <yasl/yasl.h>
+#endif
 #include "ui/theme/catalog.h"
 #include "ui/theme/import.h"
 
@@ -455,6 +459,78 @@ static void test_library(void)
     wsap_theme_job_release(NULL);
 }
 
+#ifdef __linux__
+static void test_follow_desktop(void)
+{
+    wsap_ide ide;
+    assert(wsap_ide_init(&ide, true));
+    wsap_modals_build_overlays(&ide);
+    yasl_loop *loop = yasl_loop_create();
+    assert(loop);
+    ide.loop = loop;
+    wsap_ide_apply_theme(&ide, ide.settings.theme_name);
+    assert(!strcmp(ide.settings.theme_name, "Desktop"));
+    const wsap_theme *dark = wsap_theme_find("One Dark");
+    assert(wui_tk_color_to_argb32(ide.theme->bg) == wui_tk_color_to_argb32(dark->bg));
+    wui_tk_desktop_theme theme = {
+        .palette = wui_tk_palette_preset(WUI_TK_THEME_LIGHT),
+        .surface_active = wui_tk_rgb(178, 188, 198),
+        .selection_bg = wui_tk_rgb(162, 172, 182),
+        .accent_fg = wui_tk_rgb(10, 12, 16),
+        .light = true,
+    };
+    theme.palette.background = wui_tk_rgb(241, 233, 227);
+    theme.palette.accent = wui_tk_rgb(25, 50, 75);
+    assert(wui_tk_desktop_theme_publish(&theme) == WUI_TK_OK);
+    for (int i = 0; i < 100 && ide.theme->dark; ++i) yasl_loop_step(loop, 5);
+    assert(!ide.theme->dark && !ide.settings.dark_mode);
+    assert(wui_tk_color_to_argb32(ide.theme->bg) == 0xfff1e9e3u);
+    assert(wui_tk_color_to_argb32(ide.theme->selection) == 0xffa2acb6u);
+    assert(wui_tk_color_to_argb32(ide.theme->tok[WSAP_TOK_DEFAULT]) ==
+           wui_tk_color_to_argb32(theme.palette.text_primary));
+    assert(wui_tk_color_to_argb32(ide.theme->tok[WSAP_TOK_KEYWORD]) ==
+           wui_tk_color_to_argb32(wsap_theme_find("One Light")->tok[WSAP_TOK_KEYWORD]));
+    struct wsap_vtcore_theme vt;
+    wsap_theme_fill_vtcore(ide.theme, &vt);
+    assert(vt.fg == wui_tk_color_to_argb32(theme.palette.text_primary));
+    theme.palette.accent = wui_tk_rgb(75, 50, 25);
+    assert(wui_tk_desktop_theme_publish(&theme) == WUI_TK_OK);
+    for (int i = 0; i < 100 && ide.theme->accent.r != 75; ++i) yasl_loop_step(loop, 5);
+    assert(wui_tk_color_to_argb32(ide.theme->accent) == 0xff4b3219u);
+    char path[PATH_MAX];
+    test_path_join(path, sizeof(path), getenv("XDG_CONFIG_HOME"), WUI_TK_DESKTOP_PATH);
+    test_write_string(path, ":root { --accent: broken; }");
+    for (int i = 0; i < 5; i++) yasl_loop_step(loop, 5);
+    assert(wui_tk_color_to_argb32(ide.theme->accent) == 0xff4b3219u);
+
+    wsap_modals_open(&ide, WSAP_MODAL_THEMES);
+    choose(&ide, "One Dark");
+    assert(wui_tk_desktop_theme_publish(&theme) == WUI_TK_OK);
+    for (int i = 0; i < 5; i++) yasl_loop_step(loop, 5);
+    assert(ide.theme == dark);
+    wsap_ide_destroy(&ide);
+    assert(wsap_ide_init(&ide, true));
+    assert(ide.theme == dark);
+    ide.loop = loop;
+    wsap_modals_build_overlays(&ide);
+    wsap_modals_open(&ide, WSAP_MODAL_THEMES);
+    assert(ide.picker_count && !strcmp(ide.picker_items[0].label, "Follow Desktop"));
+    choose(&ide, "Follow Desktop");
+    assert(!ide.theme->dark && !strcmp(ide.settings.theme_name, "Desktop"));
+    wsap_ide_destroy(&ide);
+    assert(wsap_ide_init(&ide, true));
+    assert(!ide.theme->dark && !strcmp(ide.settings.theme_name, "Desktop"));
+    ide.loop = loop;
+    wsap_ide_apply_theme(&ide, ide.settings.theme_name);
+    assert(unlink(path) == 0);
+    for (int i = 0; i < 100 && !ide.theme->dark; ++i) yasl_loop_step(loop, 5);
+    assert(ide.theme->dark && !strcmp(ide.settings.theme_name, "Desktop"));
+    assert(wui_tk_color_to_argb32(ide.theme->bg) == wui_tk_color_to_argb32(dark->bg));
+    wsap_ide_destroy(&ide);
+    yasl_loop_destroy(loop);
+}
+#endif
+
 int main(int argc, char **argv)
 {
 #ifdef WSAP_HAS_LIBARCHIVE
@@ -466,6 +542,9 @@ int main(int argc, char **argv)
     char root[PATH_MAX];
     test_temp_dir_create(root, sizeof(root), "web-themes");
     test_env_isolate(root);
+#ifdef __linux__
+    test_follow_desktop();
+#endif
 #ifdef __APPLE__
     test_cocoa_clear();
 #endif

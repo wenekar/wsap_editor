@@ -465,7 +465,10 @@ static void read_profile_fields(yyjson_val *obj, wsap_settings_profile *p)
         p->theme_name = NULL;
         return;
     }
-    if (!theme && inherited_dark == p->dark_mode) theme = p->theme_name;
+    bool explicit_mode = yyjson_is_bool(yyjson_obj_get(obj, "dark_mode"));
+    bool follows_desktop = p->theme_name && !strcasecmp(p->theme_name, WSAP_DESKTOP_THEME);
+    if (!theme && inherited_dark == p->dark_mode && !(explicit_mode && follows_desktop))
+        theme = p->theme_name;
     p->theme_name = dup_str(theme && *theme ? theme : (p->dark_mode ? "One Dark" : "One Light"));
     load_font_size(obj, "ui_font_size", &p->ui_font_size, &p->ui_font_unit, WSAP_MAX_UI_FONT_SIZE);
     load_font_size(obj, "buffer_font_size", &p->buffer_font_size, &p->buffer_font_unit, WSAP_MAX_TEXT_FONT_SIZE);
@@ -733,7 +736,7 @@ bool wsap_settings_save_file(wsap_settings *s, const char *path)
     yyjson_mut_val *root = yyjson_mut_obj(mdoc);
     yyjson_mut_doc_set_root(mdoc, root);
 
-    yyjson_mut_obj_add_strcpy(mdoc, root, "theme_name", s->theme_name ? s->theme_name : "One Dark");
+    yyjson_mut_obj_add_strcpy(mdoc, root, "theme_name", s->theme_name ? s->theme_name : WSAP_DEFAULT_THEME);
     yyjson_mut_obj_add_bool(mdoc, root, "dark_mode", s->dark_mode);
     yyjson_mut_obj_add_strcpy(mdoc, root, "ui_font_family", s->ui_font_family ? s->ui_font_family : "sans-serif");
     save_font_size(mdoc, root, "ui_font_size", s->ui_font_size, s->ui_font_unit);
@@ -910,7 +913,7 @@ bool wsap_settings_apply_profile(wsap_settings *s, const wsap_settings_profile *
 {
     if (!s) return false;
     static const wsap_settings_profile defaults = {
-        .name = "Default", .theme_name = "One Dark", .dark_mode = true,
+        .name = "Default", .theme_name = WSAP_DEFAULT_THEME, .dark_mode = true,
         .ui_font_size = WSAP_DEFAULT_UI_FONT_SIZE,
         .buffer_font_size = WSAP_DEFAULT_BUFFER_FONT_SIZE,
         .line_numbers = 1,

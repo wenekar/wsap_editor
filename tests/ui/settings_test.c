@@ -371,6 +371,23 @@ static void test_profile_identity(const char *root)
     wsap_settings_clear(&s);
 }
 
+static void test_profile_theme(const char *root)
+{
+    char path[PATH_MAX];
+    test_path_join(path, sizeof(path), root, "theme-profile.json");
+    wsap_settings s;
+    wsap_settings_init_defaults(&s);
+    assert(!strcmp(s.theme_name, WSAP_DEFAULT_THEME));
+    test_write_string(path, "{\"profiles\":[{\"name\":\"Work\"},{\"name\":\"Dark\",\"dark_mode\":true}]}");
+    assert(wsap_settings_load_file(&s, path));
+    assert(!strcmp(s.profiles[0].theme_name, WSAP_DEFAULT_THEME));
+    assert(!strcmp(s.profiles[1].theme_name, "One Dark"));
+    test_write_string(path, "{\"theme_name\":\"Nord\",\"profiles\":[{\"name\":\"Work\",\"dark_mode\":true}]}");
+    assert(wsap_settings_load_file(&s, path));
+    assert(!strcmp(s.profiles[0].theme_name, "Nord"));
+    wsap_settings_clear(&s);
+}
+
 static void test_selected_profile(const char *root)
 {
     char path[PATH_MAX];
@@ -599,6 +616,7 @@ int main(void)
     test_external_config();
     test_profiles();
     test_profile_identity(root);
+    test_profile_theme(root);
     test_selected_profile(root);
     test_live_preferences();
     test_keymap_filter_target();

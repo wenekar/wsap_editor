@@ -1,6 +1,7 @@
 #include "ui/theme/theme.h"
 #include "editor_css.h"
 #include "ide/settings.h"
+#include "editor/syntax.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -391,6 +392,39 @@ const wsap_theme *wsap_theme_find(const char *name)
         }
     }
     return &WSAP_THEMES[0];
+}
+
+void wsap_theme_from_desktop(const wui_tk_desktop_theme *desktop, wsap_theme *out)
+{
+    const wui_tk_palette *p = &desktop->palette;
+    /* The desktop owns UI colors. Syntax and ANSI colors need a matching
+     * light or dark base even when the user changes only the accent. */
+    *out = *wsap_theme_find(desktop->light ? "One Light" : "One Dark");
+    out->name = WSAP_DESKTOP_THEME;
+    out->bg = p->background;
+    out->surface = p->surface;
+    out->panel = p->surface_raised;
+    out->elevated = p->surface_raised;
+    out->border = p->border;
+    out->fg = p->text_primary;
+    out->fg_muted = p->text_secondary;
+    out->accent = p->accent;
+    out->accent_hover = p->accent_hover;
+    out->accent_fg = desktop->accent_fg;
+    out->hover = p->surface_hover;
+    out->active = desktop->surface_active;
+    out->selection = desktop->selection_bg;
+    out->line_active = p->surface;
+    out->gutter_fg = p->text_muted;
+    out->gutter_active_fg = p->text_primary;
+    out->caret = wui_tk_contrast_ratio(p->accent, p->background) >= 3.0f
+        ? p->accent : p->text_primary;
+    out->error = p->danger;
+    out->warning = p->warning;
+    out->info = p->accent;
+    out->whitespace = p->border_strong;
+    out->tok[WSAP_TOK_DEFAULT] = p->text_primary;
+    out->tok[WSAP_TOK_COMMENT] = p->text_muted;
 }
 
 const wsap_theme *wsap_theme_toggle_mode(const wsap_theme *current)
