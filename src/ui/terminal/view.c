@@ -258,8 +258,7 @@ static bool handle_vi_char(wsap_terminal_view *view, uint32_t cp, bool ctrl)
     case 'n': wsap_terminal_view_search_step(view, 1); return true;
     case 'N': wsap_terminal_view_search_step(view, -1); return true;
     case 'y':
-        (void)wsap_terminal_view_copy(view);
-        if (view->term->vi_visual != 0) {
+        if (wsap_terminal_view_copy(view) && view->term->vi_visual != 0) {
             wsap_term_vi_set_visual(view->term, 0);
         }
         return true;
@@ -2586,8 +2585,7 @@ static bool term_event(wui_tk_widget *widget, const wui_tk_ui_event *ev)
         }
         if (ctrl && shift && (key_cp == 'c' || key_cp == 'C')) {
             if (view->term->has_selection || view->term->vi_mode) {
-                (void)wsap_terminal_view_copy(view);
-                if (view->term->vi_mode && view->term->vi_visual != 0) {
+                if (wsap_terminal_view_copy(view) && view->term->vi_mode && view->term->vi_visual != 0) {
                     wsap_term_vi_set_visual(view->term, 0);
                     wui_tk_widget_invalidate_flags(widget, WUI_TK_WIDGET_INVALIDATE_PAINT);
                 }

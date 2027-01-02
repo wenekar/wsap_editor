@@ -194,6 +194,80 @@ static void fake_copy_text(void *user_data, wui_tk_str text)
     dst[n] = '\0';
 }
 
+typedef struct fake_clipboard {
+    bool accepted;
+    int calls;
+    char text[16];
+} fake_clipboard;
+
+static bool try_copy_text(void *ud, const char *text)
+{
+    fake_clipboard *clip = ud;
+    ++clip->calls;
+    assert(!strcmp(text, "al"));
+    if (!clip->accepted) return false;
+    memcpy(clip->text, text, sizeof("al"));
+    return true;
+}
+
+static void test_failed_query_cut(void)
+{
+    fake_clipboard clip = { .text = "unchanged" };
+    wui_tk_surface_host host = { .try_copy_text = try_copy_text, .userdata = &clip };
+    input_fixture f;
+    fixture_init_host(&f, &host);
+    feed(&f, "alpha\r\nbeta\r\nalpha");
+    wsap_terminal_view_set_search_open(&f.view, true);
+    wsap_terminal_view_send_text(&f.view, "al", 2);
+    type_key(&f, WUI_TK_UI_KEY_ENTER, 0, 0, NULL);
+    size_t current = f.view.search_current;
+    f.view.search_selected = true;
+    assert(f.view.search_match_count == 2u);
+    assert(!wsap_terminal_view_cut_query(&f.view));
+    assert(clip.calls == 1 && !strcmp(clip.text, "unchanged"));
+    assert(f.view.search_query_len == 2u && !strcmp(f.view.search_query, "al"));
+    assert(f.view.search_selected && f.view.search_open && f.view.search_match_count == 2u);
+    assert(f.view.search_current == current);
+    clip.accepted = true;
+    assert(wsap_terminal_view_cut_query(&f.view));
+    assert(clip.calls == 2 && !strcmp(clip.text, "al"));
+    assert(f.view.search_query_len == 0u && !f.view.search_selected);
+    expect_shell(&f, "");
+    fixture_destroy(&f);
+}
+
+static void test_vi_rejected_copy(bool shortcut)
+{
+    fake_clipboard clip = {0};
+    wui_tk_surface_host host = { .try_copy_text = try_copy_text, .userdata = &clip };
+    input_fixture f;
+    fixture_init_host(&f, &host);
+    feed(&f, "alpha");
+    wsap_term_toggle_vi_mode(f.term);
+    type_key(&f, WUI_TK_UI_KEY_CHAR, 0, '0', "0");
+    type_key(&f, WUI_TK_UI_KEY_CHAR, 0, 'v', "v");
+    type_key(&f, WUI_TK_UI_KEY_CHAR, 0, 'l', "l");
+    assert(f.term->vi_visual && f.term->has_selection);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        clip.accepted = attempt != 0;
+        if (shortcut)
+            type_key(&f, WUI_TK_UI_KEY_CHAR, WUI_TK_UI_MOD_CTRL | WUI_TK_UI_MOD_SHIFT, 'c', NULL);
+        else
+            type_key(&f, WUI_TK_UI_KEY_CHAR, 0, 'y', "y");
+        assert(clip.calls == attempt + 1);
+        if (clip.accepted) {
+            assert(!strcmp(clip.text, "al"));
+            assert(!f.term->vi_visual && !f.term->has_selection);
+        } else {
+            assert(!clip.text[0]);
+            assert(f.term->vi_visual && f.term->has_selection);
+        }
+        assert(f.term->vi_mode);
+        expect_shell(&f, "");
+    }
+    fixture_destroy(&f);
+}
+
 static void test_search_controls_and_guards(void)
 {
     char copied[256] = { 0 };
@@ -293,6 +367,9 @@ int main(void)
     test_alt_is_meta_without_text();
     test_search_receives_typed_text();
     test_vi_mode_receives_typed_text();
+    test_failed_query_cut();
+    test_vi_rejected_copy(false);
+    test_vi_rejected_copy(true);
     test_search_controls_and_guards();
     puts("ui_terminal_input_test: PASS");
     return 0;
