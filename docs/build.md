@@ -16,6 +16,17 @@ After pulling updates that change a dependency pin in `subprojects/*.wrap`, run 
 
 A manual run of the [CI workflow](../.github/workflows/build.yml) runs the Linux suite and the native Apple silicon suite. The macOS Trash test moves a file and a folder to Finder’s Trash, restores each item, and checks the file contents.
 
+### Python integration tests
+
+Set `WSAP_TEST_PYTHON` to the Python executable in a virtual environment with pytest and debugpy. The [test finder](workflows.md#run-pytest-from-the-editor) checks then collect real cases, run a selection, and inspect variables at a breakpoint. Linux and macOS CI enable these checks.
+
+```sh
+python3 -m venv build-python
+build-python/bin/python -m pip install pytest debugpy
+WSAP_TEST_PYTHON="$PWD/build-python/bin/python" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
+  meson test -C build --print-errorlogs ide_pytest_test ide_dap_test ui_python_test ui_panels_test
+```
+
 ## Package the macOS app
 
 From a clean checkout, build `wsap_editor.app` for the processor of your Mac. The script also needs CMake. It builds the libraries itself, so the app runs on macOS 14 or newer without Homebrew.
