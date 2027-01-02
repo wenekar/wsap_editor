@@ -222,6 +222,10 @@ def test_scale(currency, scale):
 
 Type `currency=JPY scale=1` in the filter and press `Shift+Enter` to debug just the yen case. You can also search for part of a file name, test name, ID, or parameter value. Each `name=value` term matches a complete displayed value, so `scale=1` excludes `scale=100`. Use quotes for spaces, as in `city="New York"`. The filter ignores ASCII case.
 
+| Select the yen case | Check the values at the breakpoint |
+|---|---|
+| [![The Tests panel shows one match for currency=JPY scale=1](screenshots/pytest-filter.png)](screenshots/pytest-filter.png) | [![The debugger pauses in test_scale with currency set to JPY and scale set to 1](screenshots/pytest-breakpoint.png)](screenshots/pytest-breakpoint.png) |
+
 | In the test filter | Action |
 |---|---|
 | `Up` or `Down` | Select a matching case and inspect its inputs or failure |
