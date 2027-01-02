@@ -529,6 +529,11 @@ typedef struct search_batch {
     size_t count, refs;
 } search_batch;
 
+typedef struct test_filter {
+    size_t *rows;
+    size_t count, capacity, scanned, position;
+} test_filter;
+
 typedef struct panel_extra_state {
     wsap_ide *ide;
     wsap_tab_strip_state terminal_tabs;
@@ -538,6 +543,7 @@ typedef struct panel_extra_state {
     float terminal_remainder;
     panel_async_ticker *ticker;
     wui_tk_input *inputs[FIELD_COUNT];
+    test_filter tests;
     wui_tk_widget *test_reveal;
     size_t last_revealed_test;
     char *project_menu_path;
@@ -823,6 +829,7 @@ static void panel_extra_release(panel_extra_state *ps)
     free(ps->history_path);
     free(ps->diag_menu);
     free(ps->project_menu_path);
+    free(ps->tests.rows);
     clear_outline(&ps->outline);
     free(ps->submitted_query);
     clear_project_hits(ps);
@@ -7080,12 +7087,53 @@ static void debug_test_cb(wui_tk_button *btn, void *ud)
     wsap_python_test_case(ud, (uintptr_t)wui_tk_button_widget(btn)->userdata, true);
 }
 
+static void clear_test_filter(test_filter *filter)
+{
+    free(filter->rows);
+    *filter = (test_filter){0};
+}
+
+/* Collection appends rows. Running an individual case preserves its ID and
+ * parameter previews, so only edits to the query need to rescan earlier rows. */
+static bool update_test_filter(test_filter *filter, const struct wsap_pytest *run, const char *query,
+                               bool *changed)
+{
+    if (changed) *changed = true;
+    if (!run || !run->count || !query || !*query) {
+        clear_test_filter(filter);
+        return true;
+    }
+    bool same = filter->rows != NULL;
+    if (run->count > filter->capacity) {
+        size_t capacity = run->capacity > run->count ? run->capacity : run->count;
+        if (capacity > SIZE_MAX / sizeof(*filter->rows)) return false;
+        size_t *rows = realloc(filter->rows, capacity * sizeof(*rows));
+        if (!rows) return false;
+        filter->rows = rows;
+        filter->capacity = capacity;
+    }
+    size_t n = filter->scanned ? filter->count : 0;
+    for (size_t i = filter->scanned; i < run->count; ++i) {
+        if (!wsap_pytest_matches(&run->items[i], query)) continue;
+        if (n >= filter->count || filter->rows[n] != i) same = false;
+        filter->rows[n++] = i;
+    }
+    if (changed) *changed = !same || n != filter->count;
+    filter->count = n;
+    filter->scanned = run->count;
+    return true;
+}
+
 static void filter_tests(wui_tk_input *in, void *ud)
 {
     wsap_ide *ide = ud;
     if (in != ide->dock_test_input) return;
+    panel_extra_state *ps = panel_extra_for(ide);
+    ps->tests.scanned = 0;
+    bool changed;
+    if (update_test_filter(&ps->tests, ide->tests, wui_tk_input_text(in), &changed) && !changed) return;
     ide->test_selected = SIZE_MAX;
-    panel_extra_for(ide)->last_revealed_test = SIZE_MAX;
+    ps->last_revealed_test = SIZE_MAX;
     wsap_panels_rebuild_for(ide, WSAP_PANEL_TESTS);
 }
 
@@ -7111,13 +7159,12 @@ static bool test_filter_key(wui_tk_widget *widget, const wui_tk_ui_event *event,
     }
     bool down = key->key == WUI_TK_UI_KEY_DOWN;
     if (!down && key->key != WUI_TK_UI_KEY_UP) return false;
-    const struct wsap_pytest *run = ide->tests;
-    while (index < run->count && (down ? index + 1 < run->count : index > 0)) {
-        index = down ? index + 1 : index - 1;
-        if (wsap_pytest_matches(&run->items[index], query)) {
-            select_test(ide, index, false);
-            break;
-        }
+    const test_filter *filter = &panel_extra_for(ide)->tests;
+    size_t pos = filter->rows ? filter->position : index;
+    size_t count = filter->rows ? filter->count : ide->tests->count;
+    if (index != SIZE_MAX && pos < count && (down ? pos + 1 < count : pos > 0)) {
+        pos = down ? pos + 1 : pos - 1;
+        select_test(ide, filter->rows ? filter->rows[pos] : pos, false);
     }
     return true;
 }
@@ -7251,7 +7298,12 @@ static void test_count(wui_tk_widget *bar, size_t count, const char *state, cons
 static void build_bottom_tests(wsap_ide *ide, wui_tk_widget *parent)
 {
     const struct wsap_pytest *run = ide->tests;
-    panel_extra_for(ide)->test_reveal = NULL;
+    panel_extra_state *ps = panel_extra_for(ide);
+    ps->test_reveal = NULL;
+    if (!run || ide->tests_reset_filter) {
+        clear_test_filter(&ps->tests);
+        ps->last_revealed_test = SIZE_MAX;
+    }
     wui_tk_widget *bar = wui_tk_row_new(parent);
     wui_tk_widget_set_class(bar, "ide-dock-header tool-strip ide-test-bar");
     if (run && run->io) {
@@ -7267,7 +7319,6 @@ static void build_bottom_tests(wsap_ide *ide, wui_tk_widget *parent)
         if (ide->tests_reset_filter) {
             wui_tk_input_set_text(in, "");
             ide->tests_reset_filter = false;
-            panel_extra_for(ide)->last_revealed_test = SIZE_MAX;
         }
         wui_tk_widget_set_tooltip(wui_tk_input_widget(in),
             "Filter by name or parameter (size=2). Enter opens the source. "
@@ -7320,25 +7371,26 @@ static void build_bottom_tests(wsap_ide *ide, wui_tk_widget *parent)
     if (*run->message) test_message(parent, run->message);
 
     size_t selected = ide->test_selected < run->count ? ide->test_selected : 0;
-    size_t *matches = NULL;
+    const size_t *matches = NULL;
     size_t count = run->count;
     if (query && *query) {
-        matches = malloc(count * sizeof(*matches));
-        if (!matches) {
+        test_filter *filter = &ps->tests;
+        if (filter->scanned != count && !update_test_filter(filter, run, query, NULL)) {
+            ide->test_selected = SIZE_MAX;
             add_empty_state(parent, "Could not allocate the test filter");
             return;
         }
-        count = selected = 0;
-        for (size_t i = 0; i < run->count; ++i) {
-            if (!wsap_pytest_matches(&run->items[i], query)) continue;
-            if (i == ide->test_selected) selected = count;
-            matches[count++] = i;
-        }
+        matches = filter->rows;
+        count = filter->count;
+        selected = 0;
+        if (ide->test_selected != SIZE_MAX)
+            while (selected < count && matches[selected] < ide->test_selected) ++selected;
+        if (selected == count || matches[selected] != ide->test_selected) selected = 0;
+        filter->position = selected;
         ide->test_selected = count ? matches[selected] : SIZE_MAX;
         test_count(bar, count, count == 1 ? "match" : "matches", NULL);
         if (!count) {
             add_empty_state(parent, "No tests match the filter");
-            free(matches);
             return;
         }
     } else if (!run->io) {
@@ -7352,7 +7404,6 @@ static void build_bottom_tests(wsap_ide *ide, wui_tk_widget *parent)
     wui_tk_widget_set_class(list, "ide-scroll-list");
     build_test_rows(ide, list, selected, matches, count);
     if (matches) selected = matches[selected];
-    free(matches);
 
     wui_tk_widget *detail = wui_tk_column_new(body);
     wui_tk_widget_set_class(detail, "ide-scroll-list debug-column");

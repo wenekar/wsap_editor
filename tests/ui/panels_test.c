@@ -1855,6 +1855,10 @@ static void test_pytest_panel(const char *root)
     assert(find_widget_containing(body, "color='red'"));
     press_key(&surface, WUI_TK_UI_KEY_DOWN, 0);
     assert(ide.test_selected == 99);
+    /* Refining a filter that still shows the same cases keeps the current selection. */
+    input = wui_tk_ui_event_text(" size", 5, 0);
+    assert(wui_tk_surface_dispatch(&surface, &input));
+    assert(ide.test_selected == 99 && find_widget_containing(body, "2 matches"));
     press_key(&surface, WUI_TK_UI_KEY_UP, 0);
     assert(ide.test_selected == 49);
     press_key(&surface, WUI_TK_UI_KEY_ENTER, WUI_TK_UI_MOD_SHIFT);
@@ -1886,6 +1890,18 @@ static void test_pytest_panel(const char *root)
     input = wui_tk_ui_event_text(query, strlen(query), 0);
     assert(wui_tk_surface_dispatch(&surface, &input));
     assert(ide.test_selected == 49 && !find_widget_with_tooltip(body, run->items[99].id));
+    /* New results can arrive while the user is filtering a large project. */
+    run->items = realloc(run->items, (run->count + 1) * sizeof(*run->items));
+    assert(run->items);
+    run->items[run->count++] = (struct wsap_test_result){
+        .id = strdup("test_box.py::test_volume[late]"), .line = 2,
+        .params = strdup("color='red'\nsize=100"), .status = WSAP_TEST_DISCOVERED,
+    };
+    run->capacity = run->total = run->count;
+    wsap_panels_rebuild_for(&ide, WSAP_PANEL_TESTS);
+    assert(find_widget_containing(body, "2 matches") && ide.test_selected == 49);
+    press_key(&surface, WUI_TK_UI_KEY_DOWN, 0);
+    assert(ide.test_selected == 100);
     wui_tk_input_select_all(filter);
     query = "nothing matches";
     input = wui_tk_ui_event_text(query, strlen(query), 0);
