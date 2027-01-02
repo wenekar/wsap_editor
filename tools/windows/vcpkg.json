@@ -1,6 +1,6 @@
 {
   "name": "wsap-editor-windows",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "builtin-baseline": "2fb57e1c4738d4b4484d2234c886caf006612222",
   "dependencies": [
     "freetype",

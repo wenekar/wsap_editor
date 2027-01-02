@@ -4,14 +4,14 @@
 
 ## Run the portable build
 
-Download the [MSVC ZIP](https://github.com/wenekar/wsap_editor/releases/download/v0.3.0/wsap_editor-0.3.0-windows-x86_64-msvc.zip) and [SHA-256 checksum](https://github.com/wenekar/wsap_editor/releases/download/v0.3.0/SHA256SUMS-windows) from the same release. Run these commands in PowerShell from the download directory.
+Download the [MSVC ZIP](https://github.com/wenekar/wsap_editor/releases/download/v0.3.1/wsap_editor-0.3.1-windows-x86_64-msvc.zip) and [SHA-256 checksum](https://github.com/wenekar/wsap_editor/releases/download/v0.3.1/SHA256SUMS-windows) from the same release. Run these commands in PowerShell from the download directory.
 
 ```powershell
-$zip = 'wsap_editor-0.3.0-windows-x86_64-msvc.zip'
+$zip = 'wsap_editor-0.3.1-windows-x86_64-msvc.zip'
 $expected = (Get-Content .\SHA256SUMS-windows -First 1).Split(' ')[0]
 if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
 Expand-Archive -LiteralPath $zip -DestinationPath .
-.\wsap_editor-0.3.0\wsap_editor.exe
+.\wsap_editor-0.3.1\wsap_editor.exe
 ```
 
 Keep the three Visual C++ runtime DLLs beside `wsap_editor.exe`. The ZIP includes the application, runtime libraries, icon, source references, and license notices. The executable is unsigned.
@@ -26,7 +26,7 @@ Keep the three Visual C++ runtime DLLs beside `wsap_editor.exe`. The ZIP include
 
 ## Build with MSVC
 
-The [release notes](https://github.com/wenekar/wsap_editor/releases/tag/v0.3.0) and `SOURCES.txt` inside the ZIP identify the exact Windows source revision. Start with a clean checkout so Meson can download the pinned subprojects.
+The [release notes](https://github.com/wenekar/wsap_editor/releases/tag/v0.3.1) and `SOURCES.txt` inside the ZIP identify the exact Windows source revision. Start with a clean checkout so Meson can download the pinned subprojects.
 
 | Requirement | Details |
 |---|---|

@@ -11,20 +11,20 @@
 
 ## Install on Linux
 
-[0.3.0 release](https://github.com/wenekar/wsap_editor/releases/tag/v0.3.0) packages for Linux x86-64 (run from the download directory):
+Choose a Linux x86-64 package from the [0.3.1 release](https://github.com/wenekar/wsap_editor/releases/tag/v0.3.1). Run the command in your download directory.
 
 | Package | Install or run |
 |---|---|
-| [AppImage](https://github.com/wenekar/wsap_editor/releases/download/v0.3.0/wsap_editor-0.3.0-x86_64.AppImage) | `chmod +x wsap_editor-0.3.0-x86_64.AppImage && ./wsap_editor-0.3.0-x86_64.AppImage` |
-| [Ubuntu 24.04 and 26.04](https://github.com/wenekar/wsap_editor/releases/download/v0.3.0/wsap-editor_0.3.0-1_amd64.deb) | `sudo apt install ./wsap-editor_0.3.0-1_amd64.deb && wsap_editor` |
-| [Fedora 44 and 45](https://github.com/wenekar/wsap_editor/releases/download/v0.3.0/wsap-editor-0.3.0-1.fc44.x86_64.rpm) | `sudo dnf install ./wsap-editor-0.3.0-1.fc44.x86_64.rpm && wsap_editor` |
-| [Arch Linux package](https://github.com/wenekar/wsap_editor/releases/download/v0.3.0/wsap_editor-0.3.0-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./wsap_editor-0.3.0-1-x86_64.pkg.tar.zst && wsap_editor` |
+| [AppImage](https://github.com/wenekar/wsap_editor/releases/download/v0.3.1/wsap_editor-0.3.1-x86_64.AppImage) | `chmod +x wsap_editor-0.3.1-x86_64.AppImage && ./wsap_editor-0.3.1-x86_64.AppImage` |
+| [Ubuntu 24.04 and 26.04](https://github.com/wenekar/wsap_editor/releases/download/v0.3.1/wsap-editor_0.3.1-1_amd64.deb) | `sudo apt install ./wsap-editor_0.3.1-1_amd64.deb && wsap_editor` |
+| [Fedora 44 and 45](https://github.com/wenekar/wsap_editor/releases/download/v0.3.1/wsap-editor-0.3.1-1.fc44.x86_64.rpm) | `sudo dnf install ./wsap-editor-0.3.1-1.fc44.x86_64.rpm && wsap_editor` |
+| [Arch Linux package](https://github.com/wenekar/wsap_editor/releases/download/v0.3.1/wsap_editor-0.3.1-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./wsap_editor-0.3.1-1-x86_64.pkg.tar.zst && wsap_editor` |
 
-All four builds support Wayland and X11 and fall back to CPU rendering when Vulkan 1.3 is unavailable. The AppImage requires glibc 2.38 or newer, Fontconfig, Expat, `libxkbcommon`, and `libwayland-client`; pass `--appimage-extract-and-run` when FUSE is unavailable. The release includes the [SVG icon](assets/wsap_editor.svg) and [SHA-256 checksums](https://github.com/wenekar/wsap_editor/releases/download/v0.3.0/SHA256SUMS).
+All four builds support Wayland and X11 and fall back to CPU rendering when Vulkan 1.3 is unavailable. The AppImage requires glibc 2.38 or newer, Fontconfig, Expat, `libxkbcommon`, and `libwayland-client`. If FUSE is unavailable, add `--appimage-extract-and-run` to the launch command. The release includes the [SVG icon](assets/wsap_editor.svg) and [SHA-256 checksums](https://github.com/wenekar/wsap_editor/releases/download/v0.3.1/SHA256SUMS).
 
 ## Install on Windows
 
-Download the [Windows x64 ZIP](https://github.com/wenekar/wsap_editor/releases/download/v0.3.0/wsap_editor-0.3.0-windows-x86_64-msvc.zip), extract the entire folder, and run `wsap_editor.exe`. The [Windows guide](docs/windows.md) covers checksum verification, the integrated terminal, settings, and building with MSVC.
+Download the [Windows x64 ZIP](https://github.com/wenekar/wsap_editor/releases/download/v0.3.1/wsap_editor-0.3.1-windows-x86_64-msvc.zip), extract the entire folder, and run `wsap_editor.exe`. The [Windows guide](docs/windows.md) covers checksum verification, the integrated terminal, settings, and building with MSVC.
 
 ## Build and run
 
