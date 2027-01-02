@@ -238,6 +238,21 @@ static void real_tests(const char *root, const char *python)
     assert(rerun->total == 1 && rerun->failed == 1);
     assert(strstr(rerun->items[0].id, "[two words]"));
     wsap_pytest_free(rerun);
+
+    /* A distributed worker reports outcomes by ID without a local collection
+     * or a preview of the inputs. The original ID still selects a single case. */
+    run = calloc(1, sizeof(*run));
+    assert(run);
+    run->root = strdup(root);
+    run->path = strdup(path);
+    run->count = run->capacity = run->passed = 1;
+    run->items = calloc(1, sizeof(*run->items));
+    assert(run->items);
+    run->items[0].id = strdup("test_score.py::TestBox::test_points[zero]");
+    assert(wsap_pytest_run_case(run, 0, python, NULL));
+    pump(run);
+    assert(!run->message[0] && run->passed == 1 && run->items[0].line == 3);
+    wsap_pytest_free(run);
     for (uint32_t i = 3; i <= 6; i += 3) {
         run = wsap_pytest_start(root, path, python, NULL, i, NULL);
         pump(run);

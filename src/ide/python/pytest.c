@@ -37,9 +37,12 @@ static char *selection_json(const struct wsap_pytest *run, size_t index, size_t 
     yyjson_mut_doc_set_root(doc, selection);
     if (index != SIZE_MAX) {
         const struct wsap_test_result *row = &run->items[index];
-        if (!yyjson_mut_obj_add_str(doc, selection, "id", row->id) ||
-            !yyjson_mut_obj_add_str(doc, selection, "params", row->params ? row->params : "") ||
-            !yyjson_mut_obj_add_bool(doc, selection, "project", !run->path)) goto done;
+        if (!yyjson_mut_obj_add_str(doc, selection, "id", row->id)) goto done;
+        /* Distributed runs can return IDs without local collection. Omit
+         * unknown inputs and reserve an empty string for a known empty set. */
+        if ((run->total || row->params) &&
+            !yyjson_mut_obj_add_str(doc, selection, "params", row->params ? row->params : "")) goto done;
+        if (!yyjson_mut_obj_add_bool(doc, selection, "project", !run->path)) goto done;
     } else {
         for (size_t i = 0; i < run->count; ++i) {
             const struct wsap_test_result *row = &run->items[i];

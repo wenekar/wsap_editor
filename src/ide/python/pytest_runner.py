@@ -136,7 +136,8 @@ class _Selection:
                 match = any(lo <= _line(item) <= hi for lo, hi in spans)
             (selected if match else excluded).append(item)
         # A custom ID can survive edits to the parameters it names.
-        if self.case and (len(selected) != 1 or _parameters(selected[0]) != self.case["params"]):
+        if self.case and (len(selected) != 1 or
+                          ("params" in self.case and _parameters(selected[0]) != self.case["params"])):
             self.message = "The test ID or parameters changed, or the ID is ambiguous. Discover tests again."
             excluded.extend(selected)
             selected = []
@@ -163,7 +164,7 @@ class _Reporter(_Selection):
             details = {}
             if not self.path:
                 details["path"] = item.path.as_posix()
-            params = _parameters(item)
+            params = self.case.get("params") if self.case else _parameters(item)
             if params:
                 details["params"] = params
             if self.discover:
