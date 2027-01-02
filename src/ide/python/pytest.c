@@ -9,10 +9,12 @@
 #include "ide/process/subprocess.h"
 #include "pytest_runner.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <yyjson.h>
 
 enum { MAX_CASES = 65536, MAX_EVENT = 256 * 1024, MAX_OUTPUT = 32 * 1024 * 1024 };
@@ -52,6 +54,62 @@ const char *wsap_pytest_path(const struct wsap_pytest *run, size_t index)
 {
     if (!run || index >= run->count) return NULL;
     return run->path ? run->path : run->items[index].path;
+}
+
+static bool contains_term(const char *text, const char *term, size_t length)
+{
+    if (!text) return false;
+    int first = tolower((unsigned char)*term);
+    for (; *text; ++text)
+        if (tolower((unsigned char)*text) == first && !strncasecmp(text, term, length)) return true;
+    return false;
+}
+
+static bool same_value(const char *a, size_t na, const char *b, size_t nb)
+{
+    if (na >= 2 && (*a == '\'' || *a == '"') && *a == a[na - 1]) {
+        ++a;
+        na -= 2;
+    }
+    if (nb >= 2 && (*b == '\'' || *b == '"') && *b == b[nb - 1]) {
+        ++b;
+        nb -= 2;
+    }
+    return na == nb && !strncasecmp(a, b, na);
+}
+
+static bool parameter_matches(const char *params, const char *term, size_t key, size_t length)
+{
+    while (params && *params) {
+        size_t n = strcspn(params, "\n");
+        if (n >= key && !strncasecmp(params, term, key))
+            return same_value(params + key, n - key, term + key, length - key);
+        params += n;
+        if (*params) ++params;
+    }
+    return false;
+}
+
+bool wsap_pytest_matches(const struct wsap_test_result *row, const char *query)
+{
+    while (query && *query) {
+        query += strspn(query, " \t");
+        size_t n = strcspn(query, " \t");
+        if (!n) break;
+        const char *equal = memchr(query, '=', n);
+        if (equal && equal != query && equal + 1 < query + n) {
+            size_t key = (size_t)(equal + 1 - query);
+            if (query[key] == '\'' || query[key] == '"') {
+                const char *end = strchr(query + key + 1, query[key]);
+                if (end) n = (size_t)(end + 1 - query);
+            }
+            if (!parameter_matches(row->params, query, key, n)) return false;
+        } else if (!contains_term(row->id, query, n) && !contains_term(row->params, query, n)) {
+            return false;
+        }
+        query += n;
+    }
+    return true;
 }
 
 size_t wsap_pytest_active_case(const struct wsap_pytest *run)

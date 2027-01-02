@@ -125,7 +125,7 @@ static void discovery_tests(const char *root, const char *python)
     assert(run->items[0].status == WSAP_TEST_DISCOVERED && run->items[0].line == 4);
     assert(!strcmp(wsap_pytest_path(run, 1), path) && !wsap_pytest_path(run, 3));
     assert(strstr(run->items[1].id, "TestCart::test_prices[yen :: 'case' [2]]"));
-    assert(!strcmp(run->items[1].params, "currency='JPY', scale=1") && !run->items[2].params);
+    assert(!strcmp(run->items[1].params, "currency='JPY'\nscale=1") && !run->items[2].params);
     assert(access(marker, F_OK) != 0);
     assert(!wsap_pytest_run_case(run, 3, python, NULL));
     assert(wsap_pytest_run_case(run, 1, python, NULL));
@@ -226,6 +226,14 @@ static void real_tests(const char *root, const char *python)
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "-u")) return worker(argc, argv);
+    const struct wsap_test_result row = {
+        .id = "test_prices.py::test_cart[one]", .params = "count=100\nlabel='two words'\nactive=True",
+    };
+    assert(wsap_pytest_matches(&row, NULL) && wsap_pytest_matches(&row, "  "));
+    assert(wsap_pytest_matches(&row, "PRICES count=100 label='two words' active=true"));
+    assert(wsap_pytest_matches(&row, "count=100 words") && wsap_pytest_matches(&row, "label=\"two words\""));
+    assert(!wsap_pytest_matches(&row, "count=1") && !wsap_pytest_matches(&row, "label=two"));
+    assert(!wsap_pytest_matches(&row, "unknown=True") && !wsap_pytest_matches(&row, "active=False"));
     assert(!wsap_pytest_poll(NULL) && !wsap_pytest_needs_poll(NULL));
     wsap_pytest_free(NULL);
     char root[PATH_MAX], self[PATH_MAX], path[PATH_MAX];

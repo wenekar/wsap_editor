@@ -11,7 +11,8 @@ enum wsap_test_status { WSAP_TEST_PASSED, WSAP_TEST_FAILED, WSAP_TEST_SKIPPED, W
 /* One owned pytest node ID and its one-based source line. Collection
  * failures refer to the file and require a fresh run of that file. */
 struct wsap_test_result {
-    char *id, *message, *params;
+    char *id, *message;
+    char *params; /* Bounded name=value previews, one per line, or NULL. */
     char *path; /* Owned file path for project results. File results use the run's path. */
     uint32_t line;
     enum wsap_test_status status;
@@ -45,6 +46,11 @@ struct wsap_pytest *wsap_pytest_discover(const char *root, const char *path, con
 
 /* Returns the borrowed source path for index or NULL for an invalid row. */
 const char *wsap_pytest_path(const struct wsap_pytest *run, size_t index);
+
+/* Matches every whitespace-separated term against the ID or parameter
+ * previews. A name=value term compares the entire displayed value with
+ * optional quotes. Ignores ASCII case. A NULL or empty query matches all. */
+bool wsap_pytest_matches(const struct wsap_test_result *row, const char *query);
 
 /* Runs one case in the trusted project. Preserves the other results and the
  * previous outcome until pytest reports a new one. Returns false for a busy

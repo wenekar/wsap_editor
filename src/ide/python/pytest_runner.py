@@ -75,8 +75,8 @@ def _parameters(item):
             text = reprlib.repr(value)
         except Exception:
             text = "<unavailable>"
-        parts.append(f"{name}={text}"[:160])
-    return ", ".join(parts).replace("\0", "\\0")
+        parts.append(f"{name}={text}"[:160].replace("\n", "\\n").replace("\r", "\\r"))
+    return "\n".join(parts).replace("\0", "\\0")
 
 
 class _Selection:
