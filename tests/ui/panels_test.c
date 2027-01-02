@@ -27,6 +27,7 @@
 #include "ui/dispatch.h"
 #include "ui/dnd.h"
 #include "ui/docking/docking.h"
+#include "ui/font/picker.h"
 #include "ui/git/history.h"
 #include "ui/modals.h"
 #include "ui/panels.h"
@@ -2521,7 +2522,7 @@ static void test_settings_overlay_controls(void)
     wui_tk_surface_prepare(&surface);
     assert(wui_tk_widget_has_focus(find_widget_containing(root, "Toggle metrics")));
     assert(!find_widget_containing(other, "Reset Stats"));
-    wui_tk_widget *none = find_widget_containing(root, "None");
+    wui_tk_widget *none = find_widget_containing(find_widget_containing(root, "Reset Stats")->parent, "None");
     reveal_control(&surface, none);
     assert(click_widget(&surface, none));
     assert(ide.settings.fps_overlay_flags == 0 && wui_tk_widget_has_focus(none));
@@ -2980,6 +2981,53 @@ static wui_tk_widget *font_controls(wsap_tab *settings, const char *title)
     return label->parent->next_sibling;
 }
 
+static wui_tk_font_hint_style session_hinting(const wsap_ide *ide)
+{
+    wui_tk_font_settings settings;
+    assert(wui_tk_font_get_settings(ide->fonts, &settings) == WUI_TK_OK);
+    return settings.hinting;
+}
+
+static void test_font_hinting(void)
+{
+    wsap_ide ide;
+    assert(wsap_ide_init(&ide, true));
+    wui_tk_font_session *fonts = NULL;
+    assert(wui_tk_font_new_session(&fonts) == WUI_TK_OK);
+    ide.fonts = fonts;
+    ide.settings.font_hinting = WSAP_FONT_HINTING_NONE;
+    wsap_ide_build_ui(&ide);
+    assert(session_hinting(&ide) == WUI_TK_FONT_HINT_NONE);
+
+    ide.window = wui_tk_yasl_window_create(NULL, NULL);
+    assert(ide.window);
+    (void)wui_tk_yasl_window_take_repaint(ide.window);
+    wsap_tab *settings = wsap_ide_open_special_tab(&ide, WSAP_ITEM_SETTINGS, "Settings", NULL);
+    assert(settings);
+    wsap_ide_sync_fonts(&ide);
+    assert(!wui_tk_yasl_window_take_repaint(ide.window));
+    press_setting(settings->custom_root, "Font Hinting", "Auto");
+    assert(ide.settings.font_hinting == WSAP_FONT_HINTING_AUTO);
+    assert(session_hinting(&ide) == WUI_TK_FONT_HINT_AUTO);
+    assert(wui_tk_yasl_window_take_repaint(ide.window));
+
+    /* A style from another platform acts as Auto and stays in the settings. */
+    bool slight = wsap_font_hint_style(WSAP_FONT_HINTING_SLIGHT) == WUI_TK_FONT_HINT_SLIGHT;
+    wui_tk_widget *row = font_controls(settings, "Font Hinting");
+    assert(!find_widget_containing(row, "Slight") == !slight);
+    ide.settings.font_hinting = WSAP_FONT_HINTING_SLIGHT;
+    wsap_ide_sync_settings(&ide);
+    assert(ide.settings.font_hinting == WSAP_FONT_HINTING_SLIGHT);
+    assert(session_hinting(&ide) == (slight ? WUI_TK_FONT_HINT_SLIGHT : WUI_TK_FONT_HINT_AUTO));
+    wui_tk_widget *active = find_widget_containing(row, slight ? "Slight" : "Auto");
+    assert(active && strstr(active->impl.style_class, "active"));
+
+    wui_tk_yasl_window_close(ide.window);
+    ide.window = NULL;
+    wsap_ide_destroy(&ide);
+    wui_tk_font_done_session(fonts);
+}
+
 static void test_font_controls(void)
 {
     wsap_ide ide;
@@ -3244,6 +3292,7 @@ int main(void)
     test_settings_overlay_controls();
     test_keymap_filter_shortcuts();
     test_keymap_tabs();
+    test_font_hinting();
     test_font_controls();
     test_guide_and_whitespace_settings();
     test_settings_switch_callback_without_action_handler();

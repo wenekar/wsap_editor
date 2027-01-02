@@ -448,7 +448,7 @@ typedef struct settings_controls {
     wui_tk_label *steps[STEP_COUNT];
     wui_tk_button *fonts[STEP_TERMINAL_FONT + 1], *font_sizes[STEP_TERMINAL_FONT + 1];
     wui_tk_button *theme, *icons;
-    wui_tk_widget *line_numbers, *whitespaces, *guide_colors, *guide_background, *vim_style;
+    wui_tk_widget *line_numbers, *whitespaces, *guide_colors, *guide_background, *vim_style, *hinting;
     wui_tk_label *venv, *fps_summary;
     wui_tk_button *fps_arrow;
     wui_tk_widget *list, *fps_options;
@@ -8461,6 +8461,8 @@ static void settings_choice_cb(wui_tk_button *btn, void *ud)
         ide->settings.show_whitespaces = (enum wsap_show_whitespaces)value;
     else if (group == view->controls.vim_style)
         ide->settings.vim_style = (enum wsap_vim_style)value;
+    else if (group == view->controls.hinting)
+        ide->settings.font_hinting = (enum wsap_font_hinting)value;
     else return;
     wsap_ide_sync_settings(ide);
 }
@@ -8687,6 +8689,29 @@ static void select_setting(wui_tk_widget *group, unsigned value)
         bool active = (uintptr_t)b->userdata == value;
         wui_tk_widget_set_class(b, active ? "ide-seg-btn active" : "ide-seg-btn");
     }
+}
+
+/* Shows only the styles that the font backend supports. */
+static void add_settings_hinting(settings_view *view)
+{
+    static const struct settings_choice styles[] = {
+        { "Auto", WSAP_FONT_HINTING_AUTO },
+        { "None", WSAP_FONT_HINTING_NONE },
+        { "Slight", WSAP_FONT_HINTING_SLIGHT },
+        { "Full", WSAP_FONT_HINTING_FULL },
+    };
+    struct settings_choice shown[4];
+    size_t count = 0;
+    for (size_t i = 0; i < 4; i++) {
+        if (!i || wsap_font_hint_style(styles[i].value) != WUI_TK_FONT_HINT_AUTO)
+            shown[count++] = styles[i];
+    }
+#ifdef __APPLE__
+    const char *description = "Align letter strokes to whole pixels on displays without Retina scaling";
+#else
+    const char *description = "How strongly to align letter strokes to the pixel grid";
+#endif
+    view->controls.hinting = add_settings_choice(view, "Font Hinting", description, shown, count);
 }
 
 static void add_settings_indent_guides(settings_view *view)
@@ -9171,6 +9196,7 @@ static void build_settings_body(settings_view *view)
                      STEP_BUFFER_FONT);
         add_font_row(view, "Terminal Font",
                      "Terminal tabs and docked terminals", STEP_TERMINAL_FONT);
+        add_settings_hinting(view);
         add_settings_fps_overlay(view);
         break;
     }
@@ -9370,6 +9396,8 @@ static void sync_settings_controls(settings_view *view)
             wui_tk_button_set_text(c->fonts[i], wsap_font_family_label(font_kinds[i], *font.family));
             wui_tk_button_set_text(c->font_sizes[i], value);
         }
+        select_setting(c->hinting, wsap_font_hint_style(s->font_hinting) == WUI_TK_FONT_HINT_AUTO ?
+                                       WSAP_FONT_HINTING_AUTO : s->font_hinting);
         sync_settings_fps(view);
         break;
     }

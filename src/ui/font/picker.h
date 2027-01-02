@@ -17,6 +17,10 @@ wsap_font_setting wsap_font_picker_setting(wsap_settings *settings, wsap_modal_k
 /* Returns the display name for a stored font family or its platform default. */
 const char *wsap_font_family_label(wsap_modal_kind kind, const char *family);
 
+/* Returns the toolkit style for a hinting setting, or WUI_TK_FONT_HINT_AUTO
+ * for a style that the font backend does not support. */
+wui_tk_font_hint_style wsap_font_hint_style(enum wsap_font_hinting hinting);
+
 /* Size draft owned by the font picker. Invalid input leaves the preview at
  * the last valid size and prevents confirmation. */
 typedef struct wsap_font_picker {

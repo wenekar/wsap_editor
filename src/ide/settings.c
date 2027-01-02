@@ -340,6 +340,9 @@ static const char *const SHOW_WHITESPACES_NAMES[] = {
     "selection", "none", "all", "boundary", "trailing",
 };
 
+/* Indexed by enum wsap_font_hinting. */
+static const char *const FONT_HINTING_NAMES[] = { "auto", "none", "slight", "full" };
+
 /* Indexed by enum wsap_vim_style. */
 static const char *const VIM_STYLE_NAMES[] = { "modern", "traditional" };
 
@@ -633,6 +636,7 @@ bool wsap_settings_load_file(wsap_settings *s, const char *path)
         s->terminal_font_unit = s->buffer_font_unit;
     }
     load_font_size(root, "terminal_font_size", &s->terminal_font_size, &s->terminal_font_unit, WSAP_MAX_TEXT_FONT_SIZE);
+    s->font_hinting = load_choice(root, "font_hinting", FONT_HINTING_NAMES, 4u, s->font_hinting);
     load_u32_field(root, "tab_size", &s->tab_size, 1u, 16u);
     load_bool_field(root, "soft_tabs", &s->soft_tabs);
     load_bool_field(root, "inlay_hints", &s->inlay_hints);
@@ -731,6 +735,8 @@ bool wsap_settings_save_file(wsap_settings *s, const char *path)
     yyjson_mut_obj_add_strcpy(mdoc, root, "terminal_font_family",
                               s->terminal_font_family ? s->terminal_font_family : "monospace");
     save_font_size(mdoc, root, "terminal_font_size", s->terminal_font_size, s->terminal_font_unit);
+    yyjson_mut_obj_add_str(mdoc, root, "font_hinting",
+                           FONT_HINTING_NAMES[(unsigned)s->font_hinting < 4u ? s->font_hinting : 0]);
     yyjson_mut_obj_add_uint(mdoc, root, "tab_size", s->tab_size);
     yyjson_mut_obj_add_bool(mdoc, root, "soft_tabs", s->soft_tabs);
     yyjson_mut_obj_add_bool(mdoc, root, "soft_wrap", s->soft_wrap);

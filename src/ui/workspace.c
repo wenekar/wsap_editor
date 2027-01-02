@@ -46,6 +46,7 @@
 #include "ui/dispatch.h"
 #include "ui/dnd.h"
 #include "ui/docking/docking.h"
+#include "ui/font/picker.h"
 #include "ui/git/blame.h"
 #include "ui/preview/call.h"
 #include "ui/git/history.h"
@@ -3394,16 +3395,28 @@ bool wsap_ide_attach_term_wake(wsap_ide *ide, struct yasl_loop *loop)
     return true;
 }
 
-/* The terminal grid reads its family from the shared cell-font session.
- * Scene text uses per-view styles and keeps its own family. */
-static void sync_terminal_family(wsap_ide *ide)
+/* The font session holds the hinting of all text and the family of the
+ * terminal grid. Scene text uses per-view styles and keeps its own family. */
+static void sync_font_session(wsap_ide *ide)
 {
     wui_tk_font_settings cfg;
     if (!ide->fonts || wui_tk_font_get_settings(ide->fonts, &cfg) != WUI_TK_OK) return;
     const char *name = ide->settings.terminal_font_family;
     cfg.cell_family = name && *name && strcmp(name, "monospace") ? name : NULL;
-    if (wui_tk_font_set_settings(ide->fonts, &cfg) != WUI_TK_OK)
+    wui_tk_font_hint_style previous = cfg.hinting;
+    cfg.hinting = wsap_font_hint_style(ide->settings.font_hinting);
+    if (wui_tk_font_set_settings(ide->fonts, &cfg) != WUI_TK_OK) {
         wsap_ide_show_toast(ide, "Could not change the terminal font", NULL);
+        return;
+    }
+    if (cfg.hinting == previous) return;
+    /* A window redraws only where its scene differs. Hinting changes the glyphs
+     * but can leave the scene equal. */
+    for (int i = -1; i < WSAP_PANEL_COUNT; i++) {
+        wui_tk_yasl_window *window = i < 0 ? ide->window : ide->floating[i].window;
+        wui_tk_yasl_window_repaint_all(window);
+        wui_tk_yasl_window_redraw(window);
+    }
 }
 
 static void sync_pane_fonts(wsap_pane_node *node, const wsap_settings *settings)
@@ -3434,7 +3447,7 @@ static void sync_pane_fonts(wsap_pane_node *node, const wsap_settings *settings)
 void wsap_ide_sync_fonts(wsap_ide *ide)
 {
     if (!ide) return;
-    sync_terminal_family(ide);
+    sync_font_session(ide);
     for (wsap_pane_node *n = wsap_pane_first_leaf(ide->pane_root); n; n = wsap_pane_next_leaf(n))
         sync_pane_fonts(n, &ide->settings);
     for (size_t i = 0; i < ide->dock_term_count; i++) {
@@ -3474,7 +3487,7 @@ void wsap_ide_sync_settings(wsap_ide *ide)
 
 static void init_terminal_view(wsap_ide *ide, wsap_terminal_view *view, struct wsap_term *term)
 {
-    sync_terminal_family(ide);
+    sync_font_session(ide);
     float size = ide->settings.terminal_font_size;
     wsap_terminal_view_init(view, term, ide->theme, ide->fonts, size);
     view->icon_cache = ide->icon_cache;
@@ -11440,6 +11453,7 @@ void wsap_dock_bind_root(wsap_ide *ide, wui_tk_widget *root)
 void wsap_ide_build_ui(wsap_ide *ide)
 {
     if (!ide) return;
+    sync_font_session(ide);
     wui_tk_widget *root = wui_tk_column_new(NULL);
     wui_tk_widget_set_class(root, "ide-root");
     wsap_dock_bind_root(ide, root);

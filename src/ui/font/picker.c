@@ -66,6 +66,19 @@ const char *wsap_font_family_label(wsap_modal_kind kind, const char *family)
     return family && *family && strcmp(family, "monospace") ? family : "Default Monospace";
 }
 
+wui_tk_font_hint_style wsap_font_hint_style(enum wsap_font_hinting hinting)
+{
+    wui_tk_font_hint_style style = hinting == WSAP_FONT_HINTING_NONE ? WUI_TK_FONT_HINT_NONE :
+                                   hinting == WSAP_FONT_HINTING_SLIGHT ? WUI_TK_FONT_HINT_SLIGHT :
+                                   hinting == WSAP_FONT_HINTING_FULL ? WUI_TK_FONT_HINT_FULL :
+                                   WUI_TK_FONT_HINT_AUTO;
+    wui_tk_font_raster_modes modes;
+    if (wui_tk_font_get_raster_modes(&modes) != WUI_TK_OK) return WUI_TK_FONT_HINT_AUTO;
+    for (const wui_tk_enum_name *mode = modes.hinting; mode->name; mode++)
+        if (mode->value == (int)style) return style;
+    return WUI_TK_FONT_HINT_AUTO;
+}
+
 /* Decimal input and nonterminating scale ratios can differ from the
  * displayed integer by a few units in the last place. */
 static float device_size(float size, float scale)

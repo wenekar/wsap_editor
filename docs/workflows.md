@@ -313,6 +313,7 @@ Configure language servers through "Settings → Language & Tools → Language S
 | UI font size | 16 px (8–36 px or 6–27 pt) |
 | Buffer font size | 15 px (8–48 px or 6–36 pt) |
 | Terminal font size | 14 px (8–48 px or 6–36 pt) |
+| Font hinting (`font_hinting`) | `auto` (`auto`, `none`, `slight`, or `full`) |
 | VSync | Enabled (synchronizes frames with the display refresh rate) |
 | Settings file | `$XDG_CONFIG_HOME/wsap_editor/settings.json` (defaults to `~/.config/wsap_editor/settings.json`) |
 | User keymap file | `$XDG_CONFIG_HOME/wsap_editor/keymap.json` (defaults to `~/.config/wsap_editor/keymap.json`) |
@@ -337,6 +338,15 @@ At an exact half pixel, the picker suggests the larger size when both choices fi
 Click "Apply", press `Enter` in either field, or click a family to apply the family, size, and unit together. Press `Escape` or click "Cancel" to discard the draft. Click "Save Settings" to keep changes across launches.
 
 In `settings.json`, numeric sizes keep their original meaning in logical pixels. The editor also accepts strings with a unit, such as `"10 pt"` and `"10.25 px"`. It saves pixel sizes as numbers and point sizes as strings. Named profiles keep the UI and buffer units.
+
+"Font Hinting" aligns the strokes of all text in the interface, editors, and terminals to the pixel grid. A change takes effect immediately.
+
+| Style | Linux and Windows | macOS |
+|---|---|---|
+| Auto | Follows Fontconfig on Linux and acts as Slight on Windows. Small Noto Sans and Noto Sans Mono text always gets light vertical hinting | Aligns strokes to whole pixels on displays without Retina scaling |
+| None | Keeps the original outlines | Keeps the original outlines |
+| Slight | Aligns strokes vertically only | Acts as Auto |
+| Full | Applies the hinting instructions in the font | Acts as Auto |
 
 To change VSync, toggle "Settings → Appearance → VSync", save settings, and relaunch, or override per launch with `--vsync` and `--no-vsync`.
 

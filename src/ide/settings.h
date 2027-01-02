@@ -65,6 +65,14 @@ enum wsap_show_whitespaces {
     WSAP_SHOW_WHITESPACES_TRAILING,
 };
 
+/* Alignment of letter strokes to the pixel grid in all text. */
+enum wsap_font_hinting {
+    WSAP_FONT_HINTING_AUTO = 0,
+    WSAP_FONT_HINTING_NONE,
+    WSAP_FONT_HINTING_SLIGHT,
+    WSAP_FONT_HINTING_FULL,
+};
+
 /* What the Vim commands use for the text that they copy and put. */
 enum wsap_vim_style {
     /* The system clipboard. y, d, c, and x write it, and p reads it. */
@@ -131,6 +139,7 @@ typedef struct wsap_settings {
     char *terminal_font_family;
     float terminal_font_size;
     wsap_font_unit terminal_font_unit;
+    enum wsap_font_hinting font_hinting;
     uint32_t tab_size;
     bool soft_tabs;
     bool soft_wrap;
