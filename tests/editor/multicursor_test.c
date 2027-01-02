@@ -2090,6 +2090,99 @@ static void test_batch_preserves_folds_and_marks(void)
     editor_folds_destroy(folds);
 }
 
+static void expect_hint(struct wsap_inlay_hints *hints, uint32_t line, uint32_t byte_col, const char *label)
+{
+    wsap_inlay_hints_follow(hints);
+    struct wsap_inlay_hint out[8];
+    size_t count = wsap_inlay_hints_for_line(hints, line, out, 8);
+    for (size_t i = 0; i < count; i++)
+        if (out[i].byte_col == byte_col && !strcmp(out[i].label, label)) return;
+    fprintf(stderr, "no hint \"%s\" at %u:%u\n", label, line, byte_col);
+    abort();
+}
+
+/* Hints stay at their words between an edit and the next answer of the server. */
+static void test_inlay_hints_follow_edits(void)
+{
+    static const char source[] = "total = add(left, 2)\nname = total\nlast = 1\n";
+    enum { ARG = 12, LINE2 = 21, LINE3 = 34 };
+    struct editor_document *doc = editor_document_create();
+    assert(doc && editor_document_insert(doc, 0, source, sizeof(source) - 1));
+    struct wsap_inlay_hints hints;
+    wsap_inlay_hints_init(&hints);
+    wsap_inlay_hints_track(&hints, doc);
+    assert(wsap_inlay_hints_add(&hints, 0, 5, ": int", WSAP_INLAY_TYPE));
+    assert(wsap_inlay_hints_add(&hints, 0, ARG, "a=", WSAP_INLAY_PARAMETER));
+    assert(wsap_inlay_hints_add(&hints, 0, 18, ".b=", WSAP_INLAY_OTHER));
+    assert(wsap_inlay_hints_add(&hints, 1, 4, ": str", WSAP_INLAY_TYPE));
+    assert(wsap_inlay_hints_add(&hints, 2, 4, ": bool", WSAP_INLAY_TYPE));
+    assert(!wsap_inlay_hints_add(&hints, 0, 99, "outside", WSAP_INLAY_TYPE));
+
+    /* Letters typed at the end of a name extend it, and other text does not. */
+    assert(editor_document_insert(doc, 5, "s", 1));
+    expect_hint(&hints, 0, 6, ": int");
+    expect_hint(&hints, 0, ARG + 1, "a=");
+    assert(editor_document_insert(doc, 6, " ", 1));
+    expect_hint(&hints, 0, 6, ": int");
+    assert(editor_document_delete(doc, 5, 2));
+    expect_hint(&hints, 0, 5, ": int");
+
+    /* Text typed in front of an argument belongs to the argument. */
+    assert(editor_document_insert(doc, ARG, "x", 1));
+    expect_hint(&hints, 0, ARG, "a=");
+    expect_hint(&hints, 0, 19, ".b=");
+    assert(editor_document_insert(doc, 19, "1", 1));
+    expect_hint(&hints, 0, 19, ".b=");
+    assert(editor_document_undo(doc, NULL));
+
+    /* An edit on one line leaves the generation of the painted lines below. */
+    uint64_t generation = hints.generation;
+    size_t count = hints.count;
+    assert(editor_document_insert(doc, editor_text_length(editor_document_text(doc)), "#", 1));
+    wsap_inlay_hints_follow(&hints);
+    assert(hints.generation == generation && hints.count == count);
+    assert(editor_document_undo(doc, NULL));
+    wsap_inlay_hints_follow(&hints);
+
+    /* Line breaks, also right after the hint, move the lines below. */
+    while (editor_document_can_undo(doc) && editor_text_length(editor_document_text(doc)) != sizeof(source) - 1)
+        assert(editor_document_undo(doc, NULL));
+    expect_hint(&hints, 1, 4, ": str");
+    assert(editor_document_insert(doc, LINE2 + 4, "\n", 1));
+    expect_hint(&hints, 1, 4, ": str");
+    expect_hint(&hints, 3, 4, ": bool");
+    assert(editor_document_delete(doc, LINE2 + 4, 1));
+    expect_hint(&hints, 2, 4, ": bool");
+
+    /* Two carets edit two names at once. */
+    const struct editor_replacement both[] = {{LINE2 + 4, 0, "s", 1}, {LINE3 + 4, 0, "s", 1}};
+    assert(editor_document_replace_many(doc, both, 2));
+    expect_hint(&hints, 0, 5, ": int");
+    expect_hint(&hints, 1, 5, ": str");
+    expect_hint(&hints, 2, 5, ": bool");
+    assert(editor_document_undo(doc, NULL));
+    expect_hint(&hints, 2, 4, ": bool");
+
+    /* A hint goes away with its word, and not with half of it. */
+    assert(editor_document_delete(doc, LINE3 + 2, 2));
+    expect_hint(&hints, 2, 2, ": bool");
+    count = hints.count;
+    assert(editor_document_delete(doc, LINE2, LINE3 - LINE2));
+    wsap_inlay_hints_follow(&hints);
+    assert(hints.count == count - 1);
+    expect_hint(&hints, 1, 2, ": bool");
+    assert(editor_document_delete(doc, 0, editor_text_length(editor_document_text(doc))));
+    wsap_inlay_hints_follow(&hints);
+    assert(!hints.count);
+
+    /* The document can go away first. */
+    assert(editor_document_insert(doc, 0, "x", 1));
+    assert(wsap_inlay_hints_add(&hints, 0, 1, ": int", WSAP_INLAY_TYPE));
+    editor_document_destroy(doc);
+    wsap_inlay_hints_follow(&hints);
+    wsap_inlay_hints_free(&hints);
+}
+
 int main(void)
 {
     test_line_gaps();
@@ -2111,6 +2204,7 @@ int main(void)
     test_batch_buffers_and_utf8();
     test_batch_preserves_folds_and_marks();
     test_ide_stores_and_wrap();
+    test_inlay_hints_follow_edits();
     test_move_lines();
     test_undo_steps();
     test_collapsed_sections();

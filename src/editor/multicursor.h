@@ -125,6 +125,10 @@ struct wsap_inlay_hints {
     size_t count;
     size_t capacity;
     uint64_t generation;
+    /* Two offsets per hint: the hint, and the far end of the word it belongs to. */
+    struct editor_marks marks;
+    size_t marks_capacity;
+    uint64_t text_revision;
 };
 
 /* Change category for a version-control diff hunk. */
@@ -744,8 +748,17 @@ void wsap_inlay_hints_free(struct wsap_inlay_hints *hints);
 /* Removes all inlay hints from hints. */
 void wsap_inlay_hints_clear(struct wsap_inlay_hints *hints);
 
+/* Removes all inlay hints and lets later ones move with the edits of document.
+ * NULL stops this. */
+void wsap_inlay_hints_track(struct wsap_inlay_hints *hints, struct editor_document *document);
+
+/* Updates the lines and columns after edits of the tracked document. A hint
+ * stays at its word while the word grows or shrinks, and goes away with it. */
+void wsap_inlay_hints_follow(struct wsap_inlay_hints *hints);
+
 /* Appends an inlay hint at line and byte_col. Truncates label if longer than
- * the entry buffer. Returns false on allocation failure. */
+ * the entry buffer. Returns false on allocation failure or for a position
+ * outside the tracked document. */
 bool wsap_inlay_hints_add(struct wsap_inlay_hints *hints, uint32_t line,
                           uint32_t byte_col, const char *label,
                           enum wsap_inlay_kind kind);

@@ -4098,16 +4098,92 @@ void wsap_inlay_hints_free(struct wsap_inlay_hints *hints)
     if (!hints) {
         return;
     }
+    editor_document_track(NULL, &hints->marks);
+    free(hints->marks.offsets);
     free(hints->items);
     memset(hints, 0, sizeof(*hints));
 }
 
+static void set_inlay_count(struct wsap_inlay_hints *hints, size_t count)
+{
+    hints->count = count;
+    hints->marks.count = hints->marks.stay = hints->marks.document ? count * 2 : 0;
+    hints->generation++;
+}
+
 void wsap_inlay_hints_clear(struct wsap_inlay_hints *hints)
 {
-    if (hints && hints->count > 0) {
-        hints->count = 0;
-        hints->generation++;
+    if (hints && hints->count > 0) set_inlay_count(hints, 0);
+}
+
+void wsap_inlay_hints_track(struct wsap_inlay_hints *hints, struct editor_document *document)
+{
+    if (!hints) return;
+    wsap_inlay_hints_clear(hints);
+    editor_document_track(document, &hints->marks);
+}
+
+static bool inlay_word_byte(const struct editor_text *text, uint64_t offset)
+{
+    char byte;
+    return editor_text_copy(text, offset, 1, &byte) && is_word_cp((unsigned char)byte);
+}
+
+/* Returns the far end of the word that a hint at offset belongs to, or of the
+ * character there if it is not a word. A parameter hint and a hint in front of
+ * a word belong to the text after them, and any other hint to the text before it. */
+static uint64_t inlay_word_end(const struct editor_text *text, const struct editor_line *line,
+                               uint64_t offset, enum wsap_inlay_kind kind)
+{
+    uint64_t end = offset;
+    if (kind != WSAP_INLAY_PARAMETER && offset > line->start && !inlay_word_byte(text, offset)) {
+        while (end > line->start && inlay_word_byte(text, end - 1)) end--;
+        return end < offset ? end : offset - 1;
     }
+    uint64_t limit = line->start + line->length;
+    while (end < limit && inlay_word_byte(text, end)) end++;
+    return end > offset || offset == limit ? end : offset + 1;
+}
+
+/* Reports the line of an edit that changed a single line since the last call. */
+static bool single_edited_line(const struct editor_text *text, uint64_t revision, uint32_t *line)
+{
+    struct editor_text_change change;
+    uint32_t last;
+    return editor_text_change_since(text, revision, &change) &&
+           change.removed_tail == change.old_end - change.start &&
+           editor_text_locate(text, change.start, line, NULL) &&
+           editor_text_locate(text, change.new_end, &last, NULL) && *line == last;
+}
+
+void wsap_inlay_hints_follow(struct wsap_inlay_hints *hints)
+{
+    if (!hints || !hints->count || !hints->marks.document) return;
+    const struct editor_text *text = editor_document_text(hints->marks.document);
+    uint64_t revision = editor_text_revision(text);
+    if (hints->text_revision == revision) return;
+    uint32_t edited = 0;
+    bool single = single_edited_line(text, hints->text_revision, &edited);
+    hints->text_revision = revision;
+    uint64_t *offsets = hints->marks.offsets;
+    size_t kept = 0;
+    bool moved = false;
+    for (size_t i = 0; i < hints->count; i++) {
+        struct wsap_inlay_hint hint = hints->items[i];
+        uint64_t at = offsets[i * 2], word = offsets[i * 2 + 1];
+        if (!single || hint.line == edited) {
+            /* The mark stays before text typed at it. Letters extend the word. */
+            while (word < at && inlay_word_byte(text, at)) at++;
+            uint64_t column;
+            if (at == word || !editor_text_locate(text, at, &hint.line, &column)) continue;
+            hint.byte_col = (uint32_t)column;
+            moved |= hint.line != hints->items[i].line || hint.byte_col != hints->items[i].byte_col;
+        }
+        offsets[kept * 2] = at;
+        offsets[kept * 2 + 1] = word;
+        hints->items[kept++] = hint;
+    }
+    if (moved || kept != hints->count) set_inlay_count(hints, kept);
 }
 
 static int cmp_inlay_col(const void *pa, const void *pb)
@@ -4127,16 +4203,30 @@ bool wsap_inlay_hints_add(struct wsap_inlay_hints *hints, uint32_t line,
     if (!hints) {
         return false;
     }
-    if (!grow_array((void **)&hints->items, &hints->capacity, hints->count + 1,
-                    sizeof(*hints->items))) {
+    wsap_inlay_hints_follow(hints);
+    const struct editor_text *text = editor_document_text(hints->marks.document);
+    struct editor_line position = {0};
+    if (text && (!editor_text_line(text, line, &position) || byte_col > position.length)) {
         return false;
     }
-    struct wsap_inlay_hint *h = &hints->items[hints->count++];
+    if (!grow_array((void **)&hints->items, &hints->capacity, hints->count + 1,
+                    sizeof(*hints->items)) ||
+        (text && !grow_array((void **)&hints->marks.offsets, &hints->marks_capacity,
+                             (hints->count + 1) * 2, sizeof(*hints->marks.offsets)))) {
+        return false;
+    }
+    if (text) {
+        uint64_t at = position.start + byte_col;
+        hints->marks.offsets[hints->count * 2] = at;
+        hints->marks.offsets[hints->count * 2 + 1] = inlay_word_end(text, &position, at, kind);
+        hints->text_revision = editor_text_revision(text);
+    }
+    struct wsap_inlay_hint *h = &hints->items[hints->count];
     h->line = line;
     h->byte_col = byte_col;
     h->kind = (uint8_t)kind;
     copy_bounded(h->label, sizeof(h->label), label);
-    hints->generation++;
+    set_inlay_count(hints, hints->count + 1);
     return true;
 }
 

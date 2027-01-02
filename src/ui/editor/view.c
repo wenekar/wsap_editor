@@ -8971,6 +8971,7 @@ bool wsap_editor_view_init(wsap_editor_view *view,
     view->diagnostics = editor_diagnostics_create();
     wsap_breakpoints_init(&view->breakpoints);
     wsap_inlay_hints_init(&view->inlay_hints);
+    wsap_inlay_hints_track(&view->inlay_hints, view->doc);
     wsap_diff_hunks_init(&view->diff_hunks);
     wsap_blame_init(&view->blame);
     wsap_snippets_init(&view->snippets);
@@ -9068,7 +9069,7 @@ void wsap_editor_view_set_document(wsap_editor_view *view, struct editor_documen
     wsap_editor_view_flash(view, NULL, 0u);
     wsap_editor_view_clear_blame(view);
     editor_diagnostics_clear(view->diagnostics);
-    wsap_inlay_hints_clear(&view->inlay_hints);
+    wsap_inlay_hints_track(&view->inlay_hints, doc);
     wsap_diff_hunks_clear(&view->diff_hunks);
     wsap_inline_changes_destroy(view->changes);
     view->changes = NULL;
@@ -9284,6 +9285,7 @@ bool wsap_editor_view_notify_change(wsap_editor_view *view)
     uint64_t revision = editor_document_revision(view->doc);
     if (view->notified_revision == revision) return false;
     view->notified_revision = revision;
+    wsap_inlay_hints_follow(&view->inlay_hints);
     if (view->blame.count && view->blame_revision != revision)
         wsap_editor_view_clear_blame(view);
     wsap_editor_view_normalize_carets(view);

@@ -111,18 +111,27 @@ static void discard_pending_diagnostics(wsap_tab *tab, uint64_t session)
     }
 }
 
-static void clear_lsp_doc_features(wsap_tab *tab)
+/* Discards what the servers reported for the text before an edit. The inlay
+ * hints move with the text and stay until the next answer. Their request keeps
+ * its session, so that they go away with the server. */
+static void expire_lsp_doc_features(wsap_tab *tab)
 {
-    tab->lsp_features_due_ms = 0;
-    tab->inlay_request = (wsap_lsp_doc_request){0};
+    tab->inlay_request.id = 0;
     tab->fold_request = (wsap_lsp_doc_request){0};
     tab->edit_request = (wsap_lsp_doc_request){0};
     if (!tab->editor) return;
-    wsap_inlay_hints_clear(&tab->editor->inlay_hints);
     if (tab->editor->fold_candidate_count) {
         wsap_editor_view_set_fold_candidates(tab->editor, NULL, 0);
     }
     wsap_editor_view_clear_doc_highlights(tab->editor);
+}
+
+static void clear_lsp_doc_features(wsap_tab *tab)
+{
+    tab->lsp_features_due_ms = 0;
+    expire_lsp_doc_features(tab);
+    tab->inlay_request = (wsap_lsp_doc_request){0};
+    if (tab->editor) wsap_inlay_hints_clear(&tab->editor->inlay_hints);
 }
 
 static wsap_tab *new_tab(wsap_ide *ide)
@@ -2292,7 +2301,7 @@ static void editor_on_change_cb(void *ud, wsap_editor_view *ev)
     if (tab) {
         wsap_recovery_capture(ide, tab, false);
         discard_pending_diagnostics(tab, 0);
-        clear_lsp_doc_features(tab);
+        expire_lsp_doc_features(tab);
         if (tab->preview_count && !ide->preview_due_ms)
             ide->preview_due_ms = (ide->window ? wui_tk_yasl_window_frame_time_ms(ide->window) : 0) + 150u;
         wsap_tab_refresh_blame(tab, ide->window ? wui_tk_yasl_window_frame_time_ms(ide->window) : 0);
@@ -4638,6 +4647,8 @@ static bool reload_external_tab(wsap_ide *ide, wsap_tab *tab)
     /* Reload replaces only the document. The view keeps its scroll offsets. */
     bool large = editor_document_large_file(view->doc);
     if (!editor_document_reload(view->doc)) return false;
+    /* The marks of the hints do not survive a load. */
+    wsap_inlay_hints_clear(&view->inlay_hints);
     uint64_t length = editor_text_length(editor_document_text(view->doc));
     wsap_cursors_set(&view->cursors, anchor < length ? anchor : length,
                      caret < length ? caret : length);

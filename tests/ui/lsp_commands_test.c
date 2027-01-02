@@ -956,6 +956,22 @@ static void test_doc_feature_delivery(const char *root, const char *self_exe)
     assert(second->editor->inlay_hints.count == 1);
     assert(second->editor->inlay_hints.items[0].line == 0);
 
+    /* Typing moves the hints. They stay until the server answers for the new text. */
+    for (uint32_t typed = 0; typed < 3; typed++) {
+        assert(editor_document_insert(second->editor->doc, 3 + typed, "s", 1));
+        assert(wsap_editor_view_notify_change(second->editor));
+        assert(second->editor->inlay_hints.count == 1);
+        assert(second->editor->inlay_hints.items[0].byte_col == 4 + typed);
+        assert(second->lsp_features_due_ms && !second->inlay_request.id);
+    }
+    assert(editor_document_replace(second->editor->doc, 3, 3, NULL, 0));
+    wsap_editor_view_notify_change(second->editor);
+    ide.lsp_features_due_ms = second->lsp_features_due_ms = 1;
+    (void)wsap_ide_poll_io(&ide);
+    pump(aux, 2);
+    assert(second->editor->inlay_hints.count == 1);
+    assert(second->editor->inlay_hints.items[0].byte_col == 3);
+
     send_hover(second->editor);
     assert(editor_document_replace(second->editor->doc, 0, 3, "let", 3));
     pump(aux, 1);
