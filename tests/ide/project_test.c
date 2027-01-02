@@ -124,6 +124,8 @@ static void test_settings_roundtrip(const char *root)
 
     assert(s.font_hinting == WSAP_FONT_HINTING_AUTO);
     s.font_hinting = WSAP_FONT_HINTING_SLIGHT;
+    assert(s.font_antialiasing == WSAP_FONT_ANTIALIASING_AUTO);
+    s.font_antialiasing = WSAP_FONT_ANTIALIASING_VBGR;
     assert(s.show_whitespaces == WSAP_SHOW_WHITESPACES_SELECTION);
     assert(s.indent_guides.enabled && s.indent_guides.line_width == 1u);
     s.show_whitespaces = WSAP_SHOW_WHITESPACES_TRAILING;
@@ -190,6 +192,7 @@ static void test_settings_roundtrip(const char *root)
     assert(s2.recent_project_count == 1 && !strcmp(s2.recent_projects[0], "/work/b"));
     assert(wsap_settings_is_path_trusted(&s2, "/work/a"));
     assert(s2.font_hinting == WSAP_FONT_HINTING_SLIGHT);
+    assert(s2.font_antialiasing == WSAP_FONT_ANTIALIASING_VBGR);
     assert(s2.show_whitespaces == WSAP_SHOW_WHITESPACES_TRAILING);
     assert(!s2.indent_guides.enabled && s2.indent_guides.line_width == 3u);
     assert(s2.indent_guides.active_line_width == 10u);
@@ -207,12 +210,13 @@ static void test_settings_roundtrip(const char *root)
     assert(s2.terminal_font_size == 18);
     wsap_settings_zoom_buffer(&s2, 1);
     assert(s2.buffer_font_size == 19 && s2.terminal_font_size == 18);
-    test_write_string(odd, "{ \"show_whitespaces\": \"some\", \"font_hinting\": 3, \"indent_guides\": {"
+    test_write_string(odd, "{ \"show_whitespaces\": \"some\", \"font_hinting\": 3, \"font_antialiasing\": \"lcd\", \"indent_guides\": {"
                            "\"enabled\": true, \"line_width\": 99, \"active_line_width\": 0,"
                            "\"coloring\": 7, \"background_coloring\": \"fixed\" } }");
     assert(wsap_settings_load_file(&s2, odd));
     assert(s2.show_whitespaces == WSAP_SHOW_WHITESPACES_TRAILING);
     assert(s2.font_hinting == WSAP_FONT_HINTING_SLIGHT);
+    assert(s2.font_antialiasing == WSAP_FONT_ANTIALIASING_VBGR);
     assert(s2.indent_guides.enabled && s2.indent_guides.line_width == 10u);
     assert(s2.indent_guides.active_line_width == 1u);
     assert(s2.indent_guides.coloring == WSAP_GUIDE_COLORING_FIXED);

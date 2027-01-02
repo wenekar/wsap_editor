@@ -3395,23 +3395,25 @@ bool wsap_ide_attach_term_wake(wsap_ide *ide, struct yasl_loop *loop)
     return true;
 }
 
-/* The font session holds the hinting of all text and the family of the
- * terminal grid. Scene text uses per-view styles and keeps its own family. */
+/* The font session holds the hinting and antialiasing of all text and the family
+ * of the terminal grid. Scene text uses per-view styles and keeps its own family. */
 static void sync_font_session(wsap_ide *ide)
 {
     wui_tk_font_settings cfg;
     if (!ide->fonts || wui_tk_font_get_settings(ide->fonts, &cfg) != WUI_TK_OK) return;
     const char *name = ide->settings.terminal_font_family;
     cfg.cell_family = name && *name && strcmp(name, "monospace") ? name : NULL;
-    wui_tk_font_hint_style previous = cfg.hinting;
+    wui_tk_font_hint_style hinting = cfg.hinting;
+    wui_tk_font_aa_mode antialias = cfg.antialias;
     cfg.hinting = wsap_font_hint_style(ide->settings.font_hinting);
+    cfg.antialias = wsap_font_aa_mode(ide->settings.font_antialiasing);
     if (wui_tk_font_set_settings(ide->fonts, &cfg) != WUI_TK_OK) {
         wsap_ide_show_toast(ide, "Could not change the terminal font", NULL);
         return;
     }
-    if (cfg.hinting == previous) return;
-    /* A window redraws only where its scene differs. Hinting changes the glyphs
-     * but can leave the scene equal. */
+    if (cfg.hinting == hinting && cfg.antialias == antialias) return;
+    /* A window redraws only where its scene differs. These settings change the
+     * glyphs but can leave the scene equal. */
     for (int i = -1; i < WSAP_PANEL_COUNT; i++) {
         wui_tk_yasl_window *window = i < 0 ? ide->window : ide->floating[i].window;
         wui_tk_yasl_window_repaint_all(window);

@@ -314,6 +314,7 @@ Configure language servers through "Settings → Language & Tools → Language S
 | Buffer font size | 15 px (8–48 px or 6–36 pt) |
 | Terminal font size | 14 px (8–48 px or 6–36 pt) |
 | Font hinting (`font_hinting`) | `auto` (`auto`, `none`, `slight`, or `full`) |
+| Font antialiasing (`font_antialiasing`) | `auto` (`auto`, `none`, `grayscale`, `rgb`, `bgr`, `vrgb`, or `vbgr`) |
 | VSync | Enabled (synchronizes frames with the display refresh rate) |
 | Settings file | `$XDG_CONFIG_HOME/wsap_editor/settings.json` (defaults to `~/.config/wsap_editor/settings.json`) |
 | User keymap file | `$XDG_CONFIG_HOME/wsap_editor/keymap.json` (defaults to `~/.config/wsap_editor/keymap.json`) |
@@ -347,6 +348,15 @@ In `settings.json`, numeric sizes keep their original meaning in logical pixels.
 | None | Keeps the original outlines | Keeps the original outlines |
 | Slight | Aligns strokes vertically only | Acts as Auto |
 | Full | Applies the hinting instructions in the font | Acts as Auto |
+
+"Font Antialiasing" smooths the edges of the same text. A change also takes effect immediately.
+
+| Mode | Linux and Windows | macOS |
+|---|---|---|
+| Auto | Follows Fontconfig on Linux and the font smoothing setting on Windows | Smooths edges in gray |
+| None | Draws each pixel fully on or off | Draws each pixel fully on or off |
+| Grayscale | Smooths edges in gray | Acts as Auto |
+| RGB, BGR, VRGB, VBGR | Smooths edges with the subpixels of an LCD in that order. VRGB and VBGR are for vertical subpixels and are available only in `settings.json` | Acts as Auto |
 
 To change VSync, toggle "Settings → Appearance → VSync", save settings, and relaunch, or override per launch with `--vsync` and `--no-vsync`.
 

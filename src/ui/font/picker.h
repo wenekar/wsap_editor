@@ -21,6 +21,10 @@ const char *wsap_font_family_label(wsap_modal_kind kind, const char *family);
  * for a style that the font backend does not support. */
 wui_tk_font_hint_style wsap_font_hint_style(enum wsap_font_hinting hinting);
 
+/* Returns the toolkit mode for an antialiasing setting, or WUI_TK_FONT_AA_AUTO
+ * for a mode that the font backend does not support or draws like Auto. */
+wui_tk_font_aa_mode wsap_font_aa_mode(enum wsap_font_antialiasing antialiasing);
+
 /* Size draft owned by the font picker. Invalid input leaves the preview at
  * the last valid size and prevents confirmation. */
 typedef struct wsap_font_picker {

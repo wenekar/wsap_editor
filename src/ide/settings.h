@@ -73,6 +73,18 @@ enum wsap_font_hinting {
     WSAP_FONT_HINTING_FULL,
 };
 
+/* Edge smoothing of all text. The four LCD modes name the order of the subpixels:
+ * RGB and BGR run horizontally, and VRGB and VBGR run vertically. */
+enum wsap_font_antialiasing {
+    WSAP_FONT_ANTIALIASING_AUTO = 0,
+    WSAP_FONT_ANTIALIASING_NONE,
+    WSAP_FONT_ANTIALIASING_GRAYSCALE,
+    WSAP_FONT_ANTIALIASING_RGB,
+    WSAP_FONT_ANTIALIASING_BGR,
+    WSAP_FONT_ANTIALIASING_VRGB,
+    WSAP_FONT_ANTIALIASING_VBGR,
+};
+
 /* What the Vim commands use for the text that they copy and put. */
 enum wsap_vim_style {
     /* The system clipboard. y, d, c, and x write it, and p reads it. */
@@ -140,6 +152,7 @@ typedef struct wsap_settings {
     float terminal_font_size;
     wsap_font_unit terminal_font_unit;
     enum wsap_font_hinting font_hinting;
+    enum wsap_font_antialiasing font_antialiasing;
     uint32_t tab_size;
     bool soft_tabs;
     bool soft_wrap;

@@ -66,6 +66,12 @@ const char *wsap_font_family_label(wsap_modal_kind kind, const char *family)
     return family && *family && strcmp(family, "monospace") ? family : "Default Monospace";
 }
 
+static bool has_mode(const wui_tk_enum_name *names, int value)
+{
+    while (names->name && names->value != value) names++;
+    return names->name != NULL;
+}
+
 wui_tk_font_hint_style wsap_font_hint_style(enum wsap_font_hinting hinting)
 {
     wui_tk_font_hint_style style = hinting == WSAP_FONT_HINTING_NONE ? WUI_TK_FONT_HINT_NONE :
@@ -73,10 +79,28 @@ wui_tk_font_hint_style wsap_font_hint_style(enum wsap_font_hinting hinting)
                                    hinting == WSAP_FONT_HINTING_FULL ? WUI_TK_FONT_HINT_FULL :
                                    WUI_TK_FONT_HINT_AUTO;
     wui_tk_font_raster_modes modes;
-    if (wui_tk_font_get_raster_modes(&modes) != WUI_TK_OK) return WUI_TK_FONT_HINT_AUTO;
-    for (const wui_tk_enum_name *mode = modes.hinting; mode->name; mode++)
-        if (mode->value == (int)style) return style;
-    return WUI_TK_FONT_HINT_AUTO;
+    bool supported = wui_tk_font_get_raster_modes(&modes) == WUI_TK_OK && has_mode(modes.hinting, style);
+    return supported ? style : WUI_TK_FONT_HINT_AUTO;
+}
+
+wui_tk_font_aa_mode wsap_font_aa_mode(enum wsap_font_antialiasing antialiasing)
+{
+    static const wui_tk_font_aa_mode values[] = {
+        [WSAP_FONT_ANTIALIASING_AUTO] = WUI_TK_FONT_AA_AUTO,
+        [WSAP_FONT_ANTIALIASING_NONE] = WUI_TK_FONT_AA_MONO,
+#ifndef __APPLE__ /* Core Text draws Auto in grayscale. */
+        [WSAP_FONT_ANTIALIASING_GRAYSCALE] = WUI_TK_FONT_AA_GRAYSCALE,
+#endif
+        [WSAP_FONT_ANTIALIASING_RGB] = WUI_TK_FONT_AA_RGB,
+        [WSAP_FONT_ANTIALIASING_BGR] = WUI_TK_FONT_AA_BGR,
+        [WSAP_FONT_ANTIALIASING_VRGB] = WUI_TK_FONT_AA_VRGB,
+        [WSAP_FONT_ANTIALIASING_VBGR] = WUI_TK_FONT_AA_VBGR,
+    };
+    wui_tk_font_raster_modes modes;
+    if ((size_t)antialiasing >= sizeof(values) / sizeof(*values) ||
+        wui_tk_font_get_raster_modes(&modes) != WUI_TK_OK ||
+        !has_mode(modes.antialias, values[antialiasing])) return WUI_TK_FONT_AA_AUTO;
+    return values[antialiasing];
 }
 
 /* Decimal input and nonterminating scale ratios can differ from the
