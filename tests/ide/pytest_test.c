@@ -40,7 +40,8 @@ static int worker(int argc, char **argv)
     assert(argc == 6);
     if (!strcmp(line, "case")) {
         char data[128];
-        assert(fgets(data, sizeof(data), stdin) && !strcmp(data, "[\"test_file.py::test_n[two]\",\"n=2\"]"));
+        assert(fgets(data, sizeof(data), stdin) &&
+               !strcmp(data, "{\"id\":\"test_file.py::test_n[two]\",\"params\":\"n=2\",\"project\":false}"));
         puts("{\"event\":\"collected\",\"count\":1}");
         puts("{\"event\":\"test\",\"id\":\"test_file.py::test_n[two]\",\"status\":\"passed\","
              "\"line\":1,\"params\":\"n=2\",\"message\":\"\"}");
@@ -103,6 +104,9 @@ static void discovery_tests(const char *root, const char *python)
     test_path_join(marker, sizeof(marker), root, "executed");
     test_path_join(ignored, sizeof(ignored), root, "test_ignored.py");
     test_write_string(config, "[pytest]\ntestpaths = \"test cases\"\n");
+    char nested[PATH_MAX];
+    test_path_join(nested, sizeof(nested), suite, "pytest.ini");
+    test_write_string(nested, "[pytest]\naddopts = -k unrelated\n");
     test_write_string(ignored, "raise RuntimeError('ignored by testpaths')\n");
     test_write_string(path,
         "from pathlib import Path\n"
@@ -148,6 +152,7 @@ static void discovery_tests(const char *root, const char *python)
     assert(!strcmp(wsap_pytest_path(failed, 0), path));
     wsap_pytest_free(failed);
     assert(remove(marker) == 0);
+    assert(remove(nested) == 0);
 
     struct wsap_pytest *cursor = wsap_pytest_discover(root, path, python, NULL, 5);
     pump(cursor);

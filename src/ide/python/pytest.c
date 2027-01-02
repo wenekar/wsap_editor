@@ -31,19 +31,20 @@ static char *selection_json(const struct wsap_pytest *run, size_t index, size_t 
 {
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     if (!doc) return NULL;
-    yyjson_mut_val *ids = yyjson_mut_arr(doc);
+    yyjson_mut_val *selection = index == SIZE_MAX ? yyjson_mut_arr(doc) : yyjson_mut_obj(doc);
     char *json = NULL;
-    if (!ids) goto done;
-    yyjson_mut_doc_set_root(doc, ids);
+    if (!selection) goto done;
+    yyjson_mut_doc_set_root(doc, selection);
     if (index != SIZE_MAX) {
         const struct wsap_test_result *row = &run->items[index];
-        if (!yyjson_mut_arr_add_str(doc, ids, row->id) ||
-            !yyjson_mut_arr_add_str(doc, ids, row->params ? row->params : "")) goto done;
+        if (!yyjson_mut_obj_add_str(doc, selection, "id", row->id) ||
+            !yyjson_mut_obj_add_str(doc, selection, "params", row->params ? row->params : "") ||
+            !yyjson_mut_obj_add_bool(doc, selection, "project", !run->path)) goto done;
     } else {
         for (size_t i = 0; i < run->count; ++i) {
             const struct wsap_test_result *row = &run->items[i];
             if (row->status == WSAP_TEST_FAILED && !row->collection &&
-                !yyjson_mut_arr_add_str(doc, ids, row->id)) goto done;
+                !yyjson_mut_arr_add_str(doc, selection, row->id)) goto done;
         }
     }
     json = yyjson_mut_write(doc, 0, length);

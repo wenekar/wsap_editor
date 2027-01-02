@@ -105,15 +105,19 @@ def _parameters(item):
 
 
 class _Selection:
-    def __init__(self, path, line, ids, expected):
+    def __init__(self, path, line, ids, case):
         self.path = path
         self.line = line
         self.ids = ids
-        self.expected = expected
+        self.case = case
         self.message = ""
 
     def pytest_configure(self, config):
         self.root = str(config.rootpath)
+        # Passing a file on the command line can switch to a nested pytest.ini
+        # and change node IDs. Narrow collection after pytest resolves the project.
+        if self.case and self.case["project"]:
+            config.args[:] = [self.path]
         # An xdist worker would collect its own unfiltered list without this plugin.
         if (self.line or self.ids is not None) and hasattr(config.option, "dist"):
             config.option.dist = "no"
@@ -132,7 +136,7 @@ class _Selection:
                 match = any(lo <= _line(item) <= hi for lo, hi in spans)
             (selected if match else excluded).append(item)
         # A custom ID can survive edits to the parameters it names.
-        if self.expected is not None and (len(selected) != 1 or _parameters(selected[0]) != self.expected):
+        if self.case and (len(selected) != 1 or _parameters(selected[0]) != self.case["params"]):
             self.message = "The test ID or parameters changed, or the ID is ambiguous. Discover tests again."
             excluded.extend(selected)
             selected = []
@@ -144,8 +148,8 @@ class _Selection:
 
 
 class _Reporter(_Selection):
-    def __init__(self, path, line, ids, expected, target):
-        super().__init__(path, line, ids, expected)
+    def __init__(self, path, line, ids, case, target):
+        super().__init__(path, line, ids, case)
         self.discover = target == "discover"
         self.pending = {}
         self.metadata = {}
@@ -216,12 +220,10 @@ def _run():
     path, target = sys.argv[1:3]
     # An explicit directory overrides testpaths in the project's pytest configuration.
     args = ["--color=no", "--tb=short"]
-    if path:
-        args.append(path)
-    ids, line, expected = None, 0, None
+    ids, line, case = None, 0, None
     if target in ("case", "debug"):
-        nodeid, expected = json.loads(sys.argv[3]) if _debug else json.load(sys.stdin.buffer)
-        ids = {nodeid}
+        case = json.loads(sys.argv[3]) if _debug else json.load(sys.stdin.buffer)
+        ids = {case["id"]}
     elif target == "-1":
         ids = set(json.load(sys.stdin.buffer))
     elif target == "discover":
@@ -229,13 +231,15 @@ def _run():
         args.append("--collect-only")
     else:
         line = int(target)
+    if path and not (case and case["project"]):
+        args.append(path)
     if _debug:
-        selector = _Selection(path, line, ids, expected)
+        selector = _Selection(path, line, ids, case)
         result = int(pytest.main([*args, "-s"], plugins=[selector]))
         if selector.message:
             print(selector.message, file=sys.stderr)
         return result
-    reporter = _Reporter(path, line, ids, expected, target)
+    reporter = _Reporter(path, line, ids, case, target)
     result = int(pytest.main(args, plugins=[reporter]))
     message = reporter.message
     if not message and result == 5:
