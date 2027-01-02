@@ -575,6 +575,14 @@ static void debug_case(const char *python, const char *root, struct session *s)
     WAIT(wsap_dap_get_state(c) == WSAP_DAP_EXITED);
     assert(!wsap_dap_exit_code(c) && console_has(c, "1 passed"));
 
+    test_write_string(s->path,
+        "import pytest\n"
+        "@pytest.mark.parametrize('i', [77], ids=[\"two :: 'words' [2]\"])\n"
+        "def test_n(i): raise RuntimeError('must not run')\n");
+    assert(wsap_dap_rerun(c));
+    WAIT(wsap_dap_get_state(c) == WSAP_DAP_EXITED);
+    assert(wsap_dap_exit_code(c) == 5 && console_has(c, "Discover tests again"));
+
     test_write_string(s->path, "def test_n(): raise RuntimeError('must not run')\n");
     assert(wsap_dap_rerun(c));
     WAIT(wsap_dap_get_state(c) == WSAP_DAP_EXITED);

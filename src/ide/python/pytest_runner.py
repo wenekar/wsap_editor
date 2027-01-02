@@ -105,11 +105,11 @@ def _parameters(item):
 
 
 class _Selection:
-    def __init__(self, path, line, ids, single):
+    def __init__(self, path, line, ids, expected):
         self.path = path
         self.line = line
         self.ids = ids
-        self.single = single
+        self.expected = expected
         self.message = ""
 
     def pytest_configure(self, config):
@@ -131,8 +131,9 @@ class _Selection:
             else:
                 match = any(lo <= _line(item) <= hi for lo, hi in spans)
             (selected if match else excluded).append(item)
-        if self.single and len(selected) != 1:
-            self.message = "The test ID changed or is ambiguous. Discover tests again."
+        # A custom ID can survive edits to the parameters it names.
+        if self.expected is not None and (len(selected) != 1 or _parameters(selected[0]) != self.expected):
+            self.message = "The test ID or parameters changed, or the ID is ambiguous. Discover tests again."
             excluded.extend(selected)
             selected = []
         elif self.ids is not None and len(selected) != len(self.ids):
@@ -143,8 +144,8 @@ class _Selection:
 
 
 class _Reporter(_Selection):
-    def __init__(self, path, line, ids, target):
-        super().__init__(path, line, ids, target == "case")
+    def __init__(self, path, line, ids, expected, target):
+        super().__init__(path, line, ids, expected)
         self.discover = target == "discover"
         self.pending = {}
         self.metadata = {}
@@ -217,21 +218,24 @@ def _run():
     args = ["--color=no", "--tb=short"]
     if path:
         args.append(path)
-    ids, line = None, 0
-    if _debug:
-        selector = _Selection(path, 0, {sys.argv[3]}, True)
-        result = int(pytest.main([*args, "-s"], plugins=[selector]))
-        if selector.message:
-            print(selector.message, file=sys.stderr)
-        return result
-    if target in ("case", "-1"):
+    ids, line, expected = None, 0, None
+    if target in ("case", "debug"):
+        nodeid, expected = json.loads(sys.argv[3]) if _debug else json.load(sys.stdin.buffer)
+        ids = {nodeid}
+    elif target == "-1":
         ids = set(json.load(sys.stdin.buffer))
     elif target == "discover":
         line = int(sys.argv[3])
         args.append("--collect-only")
     else:
         line = int(target)
-    reporter = _Reporter(path, line, ids, target)
+    if _debug:
+        selector = _Selection(path, line, ids, expected)
+        result = int(pytest.main([*args, "-s"], plugins=[selector]))
+        if selector.message:
+            print(selector.message, file=sys.stderr)
+        return result
+    reporter = _Reporter(path, line, ids, expected, target)
     result = int(pytest.main(args, plugins=[reporter]))
     message = reporter.message
     if not message and result == 5:

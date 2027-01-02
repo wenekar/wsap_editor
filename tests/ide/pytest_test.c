@@ -40,7 +40,7 @@ static int worker(int argc, char **argv)
     assert(argc == 6);
     if (!strcmp(line, "case")) {
         char data[128];
-        assert(fgets(data, sizeof(data), stdin) && !strcmp(data, "[\"test_file.py::test_n[two]\"]"));
+        assert(fgets(data, sizeof(data), stdin) && !strcmp(data, "[\"test_file.py::test_n[two]\",\"n=2\"]"));
         puts("{\"event\":\"collected\",\"count\":1}");
         puts("{\"event\":\"test\",\"id\":\"test_file.py::test_n[two]\",\"status\":\"passed\","
              "\"line\":1,\"params\":\"n=2\",\"message\":\"\"}");
@@ -154,6 +154,16 @@ static void discovery_tests(const char *root, const char *python)
     assert(cursor->count == 2 && !strcmp(cursor->items[1].id, run->items[1].id));
     wsap_pytest_free(cursor);
     assert(access(marker, F_OK) != 0);
+    test_write_string(path,
+        "from pathlib import Path\n"
+        "import pytest\n"
+        "class TestCart:\n"
+        "    @pytest.mark.parametrize('currency,scale', [('USD', 100)], ids=[\"yen :: 'case' [2]\"])\n"
+        "    def test_prices(self, currency, scale): Path('executed').touch()\n");
+    assert(wsap_pytest_run_case(run, 1, python, NULL));
+    pump(run);
+    assert(access(marker, F_OK) != 0 && strstr(run->message, "Discover"));
+    assert(run->passed == 1 && !strcmp(run->items[1].params, "currency='JPY'\nscale=1"));
     test_write_string(path,
         "from pathlib import Path\n"
         "class TestCart:\n"

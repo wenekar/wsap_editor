@@ -27,7 +27,7 @@ struct wsap_pytest_io {
     bool finished, reported;
 };
 
-static char *selected_ids(const struct wsap_pytest *run, size_t index, size_t *length)
+static char *selection_json(const struct wsap_pytest *run, size_t index, size_t *length)
 {
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     if (!doc) return NULL;
@@ -36,7 +36,9 @@ static char *selected_ids(const struct wsap_pytest *run, size_t index, size_t *l
     if (!ids) goto done;
     yyjson_mut_doc_set_root(doc, ids);
     if (index != SIZE_MAX) {
-        if (!yyjson_mut_arr_add_str(doc, ids, run->items[index].id)) goto done;
+        const struct wsap_test_result *row = &run->items[index];
+        if (!yyjson_mut_arr_add_str(doc, ids, row->id) ||
+            !yyjson_mut_arr_add_str(doc, ids, row->params ? row->params : "")) goto done;
     } else {
         for (size_t i = 0; i < run->count; ++i) {
             const struct wsap_test_result *row = &run->items[i];
@@ -132,7 +134,7 @@ static bool start_worker(struct wsap_pytest *run, const char *python, const char
     if (selection) {
         /* Exact IDs can contain quotes. A list of failures can exceed the
          * Windows command-line limit, so send the selection on stdin. */
-        io->selection = selected_ids(selection, index, &io->length);
+        io->selection = selection_json(selection, index, &io->length);
         if (!io->selection) goto fail;
         target = index == SIZE_MAX ? "-1" : "case";
     } else if (run->discovery) {
@@ -218,13 +220,14 @@ bool wsap_pytest_debug_config(const struct wsap_pytest *run, size_t index, const
     if (!doc) return false;
     yyjson_mut_val *options = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, options);
-    char *id = run->items[index].id;
-    char *args[] = {(char *)path, "debug", id};
-    bool ok = options && yyjson_mut_obj_add_str(doc, options, "code", WSAP_PYTEST_RUNNER) &&
+    char *selection = selection_json(run, index, NULL);
+    char *args[] = {(char *)path, "debug", selection};
+    bool ok = selection && options && yyjson_mut_obj_add_str(doc, options, "code", WSAP_PYTEST_RUNNER) &&
               wsap_dap_config_copy(config, &(wsap_dap_config){
-                  .label = id, .adapter = "Debugpy", .cwd = run->root, .program = (char *)path,
+                  .label = run->items[index].id, .adapter = "Debugpy", .cwd = run->root, .program = (char *)path,
                   .args = args, .arg_count = sizeof(args) / sizeof(*args),
               });
+    free(selection);
     if (ok) {
         config->options = yyjson_mut_write(doc, 0, NULL);
         ok = config->options && wsap_debug_resolve(config, python);
